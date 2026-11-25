@@ -36,7 +36,7 @@
   --solid-card: #fffdfe;
   --card-hover: #fdf6f9;
   --bg-base: #fdf7fa;
-  --topbar-bg: #ffffff;                          /* 顶栏：纯色 */
+  --topbar-bg: rgba(252, 246, 249, 0.78);        /* 顶栏：淡粉白 + 半透明，压掉一块死白 */
   --topbar-h: 60px;                              /* 顶栏高度（作者栏吸顶定位要用） */
   --bg-grad: linear-gradient(160deg, #fdf5f9 0%, #fbeaf2 55%, #f4eefb 100%);
   --code-bg: #fbf0f5;
@@ -107,10 +107,14 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .icon { width: 1em; height: 1em; flex-shrink: 0; }
 .post-icon { width: 1em; height: 1em; margin-right: 8px; vertical-align: -0.12em; }
 
-/* ---------- 顶栏（纯色，不做毛玻璃） ---------- */
+/* ---------- 顶栏 ----------
+   底色是 --topbar-bg（浅色 / 护眼档给的是半透明淡粉白 / 米白，暗色档仍是纯色），
+   再压一层模糊：滚动时内容从顶栏底下柔和地透出来，不再是一条死白的横带。 */
 .topbar {
   position: sticky; top: 0; z-index: 60;
   background: var(--topbar-bg);
+  -webkit-backdrop-filter: blur(12px) saturate(1.05);
+  backdrop-filter: blur(12px) saturate(1.05);
   border-bottom: 1px solid var(--border-soft);
 }
 .topbar-inner {
@@ -1128,24 +1132,42 @@ html[data-theme="care"] .care-range { display: inline-flex; }
 }
 .care-range input:focus { box-shadow: none; }
 
+/* 护眼档里还在用纯白的零散小块：过滤条 / 标签 chip / 表单 / 代码块 / toast */
+html[data-theme="care"] .filter-bar { background: rgba(250, 243, 228, 0.90); }
+html[data-theme="care"] .chk { color: rgba(59, 49, 38, 0.86); }
+html[data-theme="care"] .tag-chip { background: #faf3e2; }
+/* 选中的 chip 是实心主粉，暖色盖层会把它冲淡，深一档才压得住白字 */
+html[data-theme="care"] .tag-chip.on,
+html[data-theme="care"] .pager-num.on,
+html[data-theme="care"] .theme-btn.on { background: #b0687f; border-color: #b0687f; color: #fff; }
+html[data-theme="care"] .cat-tag { background: rgba(250, 243, 228, 0.92); }
+html[data-theme="care"] .tag-edit-item { background: rgba(252, 246, 233, 0.94); }
+html[data-theme="care"] .toast { background: rgba(251, 245, 232, 0.98); color: #3b3126; }
+html[data-theme="care"] .md-body pre { background: #f8f0df; }
+html[data-theme="care"] .md-body blockquote { background: #f7efdd; }
+html[data-theme="care"] .md-code-copy { background: rgba(250, 243, 228, 0.94); }
+html[data-theme="care"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+html[data-theme="care"] textarea,
+html[data-theme="care"] select { background: rgba(252, 246, 233, 0.96); }
+
 /* ---------- 护眼档真正的底色（米黄纸）----------
    以前护眼只加一层暖色半透明盖层，白面板 / 白顶栏 / 白色底纱一点没变，
    数学上减不了亮度（白色叠 25% 橘色仍然接近纯白），看着和浅色档一样刺眼。
    这里换成整套米黄纸色调：面板、顶栏、卡片、背景纱全部降亮度，暖色盖层只负责压蓝光。 */
 html[data-theme="care"] {
   color-scheme: light;
-  --bg-base: #f1e9d9;
-  --bg-grad: linear-gradient(160deg, #f3ebdb 0%, #efe6d3 55%, #ece4d4 100%);
-  --glass: rgba(250, 244, 231, 0.90);
-  --glass-strong: rgba(252, 247, 236, 0.97);
-  --glass-hi: rgba(252, 247, 236, 0.96);
-  --glass-lo: rgba(247, 240, 225, 0.88);
-  --topbar-bg: #f6eedd;
+  --bg-base: #ece1c8;
+  --bg-grad: linear-gradient(160deg, #eee3cb 0%, #eadfc6 55%, #e8ddc6 100%);
+  --glass: rgba(249, 242, 226, 0.92);
+  --glass-strong: rgba(251, 245, 231, 0.97);
+  --glass-hi: rgba(251, 245, 231, 0.96);
+  --glass-lo: rgba(245, 237, 219, 0.90);
+  --topbar-bg: rgba(247, 239, 223, 0.84);
   --solid-deep: #ecd8bd;
-  --solid-side: #f2e6d1;
+  --solid-side: #f9e0e7;      /* 护眼档侧边栏同样留粉，只是压一档 */
   --solid-board: #f5ebd8;
-  --solid-card: #faf5e8;
-  --card-hover: #f3e9d5;
+  --solid-card: #f9f3e4;
+  --card-hover: #f1e6d0;
   --code-bg: #efe3cc;
   /* 文字再压深一档：暖色盖层压在所有内容之上，会把字一起冲淡，不加深就掉到 4.3:1 左右 */
   --text: #3b3126;
@@ -1165,9 +1187,6 @@ html[data-theme="care"] .btn:not(.primary):not(.btn-primary) { background: rgba(
 html[data-theme="care"] .btn:hover { background: #fbf6ea; }
 html[data-theme="care"] select option { background: #faf5e8; }
 html[data-theme="care"] ::selection { background: #e7d6b8; color: #4a3a33; }
-/* 首页列表头的粉带在米黄底上会跳出来，压暗一档 */
-html[data-theme="care"] .latest-head { background: linear-gradient(120deg, #cf90a8, #bd8099); }
-
 /* ---------- 暗黑模式（配色参考 cnblogs /yc-lain 的暗黑色系） ---------- */
 html[data-theme="dark"] {
   color-scheme: dark;

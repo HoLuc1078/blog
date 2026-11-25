@@ -194,7 +194,7 @@ uploads/             站长上传的附件（YYYY/MM/<原文件名>.<ext>，**�
     别再为嵌入播放器放开这两条。
     `style-src` 仍保留 `'unsafe-inline'`（模板里大量 `style="…"` 属性 + `theme_css()` 的
     `<style>` 块，nonce 管不到属性）。新增外部资源必须同步改 CSP，否则会被浏览器拦掉。
-11. **没有构建步骤**：改 JS/CSS 就是改文件，浏览器强刷即生效（静态文件走 Flask 默认缓存策略）。
+11. **没有构建步骤**：改 JS/CSS 就是改文件。模板里的静态引用都带 `?v={{ asset_v }}`（`_asset_v()` 取 static/css、static/js 的最新 mtime），改完普通刷新就生效；**新增静态引用也要带上**，否则浏览器会按 Last-Modified 做启发式缓存，看着像「改了没反应」。
     Python 侧默认**不会**自动重载（`DEBUG` 默认关），本机开发要么设 `DEBUG=1`，要么改完手动重启。
 12. **入库的边界**：`blog.db`、`.secret_key`、`On_server/`、`uploads/`、`*.bak-*`、`__pycache__/` 都被
     `.gitignore` 忽略，**不要 add -f**。数据库结构变更：`SCHEMA` 是 `CREATE TABLE IF NOT EXISTS`，

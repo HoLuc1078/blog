@@ -7,7 +7,7 @@
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <meta name="csrf-token" content="{{ csrf_token() }}">
 <script nonce="{{ csp_nonce() }}">(function(){try{var d=document.documentElement;var t=localStorage.getItem("petal.theme")||"light";if(t!=="light"&&t!=="care"&&t!=="dark")t="light";d.setAttribute("data-theme",t);var c=parseInt(localStorage.getItem("petal.care")||"52",10);if(!(c>=10&&c<=85))c=52;d.style.setProperty("--care-strength",(c/100).toFixed(2));}catch(e){document.documentElement.setAttribute("data-theme","light");}})();</script>
-<link rel="stylesheet" href="/static/css/style.css">
+<link rel="stylesheet" href="/static/css/style.css?v={{ asset_v }}">
 <style>{{ theme_css() }}</style>
 <!-- 站外资源全部带 SRI：CDN 被投毒 / 链路上被换文件时，浏览器直接不执行（integrity 不匹配）。
      KaTeX 起不来只会退化成「公式显示为源码」，不会白屏。
@@ -58,8 +58,8 @@
 {% if is_owner %}{% include "author_edit_modal.html" %}{% endif %}
 
 <div id="toast-box" aria-live="polite"></div>
-<script src="/static/js/petals.js"></script>
-<script src="/static/js/app.js"></script>
+<script src="/static/js/petals.js?v={{ asset_v }}"></script>
+<script src="/static/js/app.js?v={{ asset_v }}"></script>
 {% block scripts %}{% endblock %}
 </body>
 </html>

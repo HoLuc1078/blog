@@ -97,4 +97,4 @@
   {% include "author_col.html" %}
 </div>
 {% endblock %}
-{% block scripts %}{% if posts %}<script src="/static/js/index.js"></script>{% endif %}{% endblock %}
+{% block scripts %}{% if posts %}<script src="/static/js/index.js?v={{ asset_v }}"></script>{% endif %}{% endblock %}

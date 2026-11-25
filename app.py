@@ -771,7 +771,32 @@ def inject_globals():
         "all_tags": all_tags(),
         "csrf_token": _csrf_token,
         "theme_css": theme_css,
+        "asset_v": _asset_v(),
     }
+
+
+_ASSET_V = {"key": None, "v": "0"}
+
+
+def _asset_v():
+    """静态资源版本号（css / js 的最新 mtime）。
+
+    浏览器对没有 Cache-Control 的静态文件会按 Last-Modified 做启发式缓存，
+    改完样式直接刷页面可能还是旧的那份（要 Ctrl+F5 才好）。模板里拼成
+    /static/css/style.css?v=<版本>，mtime 一变 URL 就变，普通刷新即可。
+    """
+    dirs = [os.path.join(BASE_DIR, "static", "css"), os.path.join(BASE_DIR, "static", "js")]
+    stamps = []
+    for d in dirs:
+        try:
+            stamps.extend(os.path.getmtime(os.path.join(d, fn)) for fn in os.listdir(d))
+        except OSError:
+            pass
+    key = tuple(stamps)
+    if key != _ASSET_V["key"]:
+        _ASSET_V["key"] = key
+        _ASSET_V["v"] = str(int(max(stamps))) if stamps else "0"
+    return _ASSET_V["v"]
 
 
 def _csrf_token():
