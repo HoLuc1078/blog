@@ -18,6 +18,7 @@ Flask + SQLite 个人博客：
 
 import hmac
 import io
+import ipaddress
 import json
 import os
 import random
@@ -28,6 +29,7 @@ import sqlite3
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+import urllib.request
 from urllib.parse import quote, unquote
 
 from flask import (Flask, abort, g, jsonify, make_response, redirect,
@@ -165,6 +167,7 @@ CREATE TABLE IF NOT EXISTS comments (
     parent_id   INTEGER NOT NULL DEFAULT 0,
     author_name TEXT NOT NULL DEFAULT '',
     ip          TEXT NOT NULL DEFAULT '',
+    ip_geo      TEXT NOT NULL DEFAULT '',       -- 「中国 山东济南联通」，提交时查一次；空 = 查不到 / 内网
     content     TEXT NOT NULL,
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -270,6 +273,12 @@ def init_db():
         cols = {r[1] for r in conn.execute("PRAGMA table_info(articles)")}
         if cols and "problem_url" not in cols:
             conn.execute("ALTER TABLE articles ADD COLUMN problem_url TEXT NOT NULL DEFAULT ''")
+    except sqlite3.Error:
+        pass
+    try:                             # 同理：老库的评论补上归属地列
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(comments)")}
+        if cols and "ip_geo" not in cols:
+            conn.execute("ALTER TABLE comments ADD COLUMN ip_geo TEXT NOT NULL DEFAULT ''")
     except sqlite3.Error:
         pass
     conn.commit()
@@ -685,6 +694,116 @@ def ip_of(req=None):
         if len(hops) >= PROXY_HOPS:
             return hops[-PROXY_HOPS]
     return r.remote_addr or ""
+
+
+
+# ----------------------------------------------------------------------
+# 评论 IP：对外只露 60.**.**.67 + 省市运营商，真实 IP 只有站长看得到
+# ----------------------------------------------------------------------
+# 说明：真实 IP **不经过任何接口**下发 —— 文章页是服务端渲染，游客那份 HTML 里
+# 根本不存在完整地址；站长那份靠 session["owner"]（Flask 签名会话，改一个字节
+# 签名就对不上、整份会话作废）决定。不要改成读某个 cookie / 参数来判断。
+
+_GEO_TTL = 6 * 3600
+_GEO_FAIL_TTL = 600
+_GEO_CACHE = {}          # ip -> (时间, 文本)
+_GEO_LOCK = threading.Lock()
+_REGION_SUFFIX = ("特别行政区", "维吾尔自治区", "壮族自治区", "回族自治区",
+                  "自治区", "省", "市")
+
+
+def mask_ip(ip):
+    """60.**.**.67 / 2001:**:**:**:**:**:**:**1 —— 首尾留着，中间打码。"""
+    ip = (ip or "").strip()
+    if not ip:
+        return ""
+    if ":" in ip:
+        parts = [p for p in ip.split(":") if p]
+        if len(parts) < 2:
+            return "***"
+        return parts[0] + ":**:**:**:**:**:**:" + parts[-1]
+    parts = ip.split(".")
+    if len(parts) != 4:
+        return "***"
+    return "%s.**.**.%s" % (parts[0], parts[3])
+
+
+def _ip_private(ip):
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return True
+    return a.is_private or a.is_loopback or a.is_reserved or a.is_link_local
+
+
+def _short_region(name):
+    name = (name or "").strip()
+    for suf in _REGION_SUFFIX:
+        if name.endswith(suf):
+            return name[:-len(suf)]
+    return name
+
+
+def _http_json(url, timeout):
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "Mozilla/5.0 (compatible; petal-blog)"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read(64 * 1024)
+    for enc in ("utf-8", "gbk"):
+        try:
+            return json.loads(raw.decode(enc))
+        except (UnicodeDecodeError, ValueError):
+            continue
+    return None
+
+
+def _geo_lookup(ip):
+    """查省市运营商，查不到就返回空串（页面只显示掩码 IP）。"""
+    try:
+        d = _http_json("https://whois.pconline.com.cn/ipJson.jsp?json=true&ip="
+                       + quote(ip), 2.5)
+    except Exception:
+        d = None
+    if d and d.get("pro"):
+        pro = _short_region(d.get("pro"))
+        city = _short_region(d.get("city"))
+        isp = (d.get("addr") or "").replace(" ", "")
+        for piece in (d.get("pro") or "", d.get("city") or "", "中国"):
+            isp = isp.replace(piece, "")
+        place = pro if city in ("", pro) else pro + city
+        return ("中国 " + place + isp).strip()
+    try:                             # 备用源：省 / 市是中文，运营商是英文
+        d = _http_json("http://ip-api.com/json/" + quote(ip)
+                       + "?lang=zh-CN&fields=status,country,regionName,city,isp", 2.5)
+    except Exception:
+        return ""
+    if not d or d.get("status") != "success":
+        return ""
+    pro = _short_region(d.get("regionName"))
+    city = _short_region(d.get("city"))
+    place = pro if city in ("", pro) else pro + city
+    country = (d.get("country") or "").strip() or "中国"
+    return (country + " " + place + (d.get("isp") or "")).strip()
+
+
+def ip_geo(ip):
+    """ip -> 「中国 山东济南联通」。进程内缓存，查不到是空串、内网是「内网」。"""
+    ip = (ip or "").strip()
+    if not ip:
+        return ""
+    if _ip_private(ip):
+        return "内网"
+    now = time.time()
+    with _GEO_LOCK:
+        hit = _GEO_CACHE.get(ip)
+    if hit and now - hit[0] < (_GEO_TTL if hit[1] else _GEO_FAIL_TTL):
+        return hit[1]
+    text = _geo_lookup(ip) or ""
+    with _GEO_LOCK:
+        if len(_GEO_CACHE) > 5000:
+            _GEO_CACHE.clear()
+        _GEO_CACHE[ip] = (now, text)
+    return text
 
 
 def safe_next(value):
@@ -1131,31 +1250,53 @@ def article(aid):
     body_html = md_math.md_render(row["content_md"], ctx=charge_ctx(aid))
     outline = md_math.outline(body_html)   # #标题 快速跳转：目录在文章页右侧
     crows = db.execute(
-        "SELECT id, parent_id, author_name, ip, content, created_at FROM comments "
+        "SELECT id, parent_id, author_name, ip, ip_geo, content, created_at FROM comments "
         "WHERE article_id=? ORDER BY created_at ASC, id ASC", (aid,)
     ).fetchall()
-    comments = _thread_comments(crows)
+    dirty = False                       # 老评论缺归属地：顺手补一次（同 IP 走缓存）
+    for r in crows:
+        if not r["ip_geo"] and r["ip"] and not _ip_private(r["ip"]):
+            geo = ip_geo(r["ip"])
+            if geo:
+                db.execute("UPDATE comments SET ip_geo=? WHERE id=?", (geo, r["id"]))
+                dirty = True
+    if dirty:
+        db.commit()
+    comments = _thread_comments(crows, owner=owner_unlocked())
     cerr = request.args.get("cerr", "")
     try:
         cmt_parent = int(request.args.get("cp", 0) or 0)
     except (TypeError, ValueError):
         cmt_parent = 0
-    return render_template(
+    is_owner = owner_unlocked()
+    resp = make_response(render_template(
         "article.html", post=post, body_html=body_html, outline=outline, comments=comments,
-        can_edit=owner_unlocked(), cerr=cerr, cmt_parent=cmt_parent,
+        can_edit=is_owner, cerr=cerr, cmt_parent=cmt_parent,
         cmt_total=sum(1 + len(c["replies"]) for c in comments),
         cmt_name=unquote(request.cookies.get("petal_name", "")),
-    )
+    ))
+    if is_owner:                 # 站长那份 HTML 里有完整 IP：别让浏览器 / 中间层留下副本
+        resp.headers["Cache-Control"] = "no-store, private"
+    return resp
 
 
-def _thread_comments(rows):
-    """把评论整理成「顶层 + 其下回复」两级：回复的回复也挂在同一条线程里，标出回复对象。"""
+def _thread_comments(rows, owner=False):
+    """把评论整理成「顶层 + 其下回复」两级：回复的回复也挂在同一条线程里，标出回复对象。
+
+    owner 只影响 IP 怎么显示：站长看完整地址，其他人看 60.**.**.67 + 归属地。
+    完整 IP 只出现在站长那份 HTML 里（服务端渲染时就定好），不走任何接口。
+    """
     nodes = {}
     threads = []
     for r in rows:
         node = {
             "id": r["id"], "name": r["author_name"] or "访客",
-            "ip": r["ip"] or "", "content": r["content"],
+            "ip": r["ip"] or "",
+            # 站长看完整地址，其他人只看 60.**.**.67；归属地两边都显示
+            "ip_show": (r["ip"] or "") if owner else mask_ip(r["ip"] or ""),
+            "ip_geo": ((r["ip_geo"] if "ip_geo" in r.keys() else "")
+                       or ip_geo(r["ip"] or "")),
+            "content": r["content"],
             "created": fmt_dt(r["created_at"]),
             "replies": [], "reply_to": "",
         }
@@ -1455,6 +1596,7 @@ def add_comment(aid):
     name = (request.form.get("name") or "").strip()
     content = (request.form.get("content") or "").strip()
     captcha = request.form.get("captcha") or ""
+    client_ip = ip_of()                 # 限流和入库用同一个值
     try:
         parent_id = int(request.form.get("parent_id") or 0)
     except (TypeError, ValueError):
@@ -1477,7 +1619,7 @@ def add_comment(aid):
         err = "content"
     # 限流必须排在验证码前面。captcha_ok() 是「答对才通过」，把它放前面等于
     # 完全不限制尝试次数：答错的请求一条都不计数，刷验证码 / 爆破都是免费通道。
-    elif not rate_ok("cmt", ip_of(), *COMMENT_RATE):
+    elif not rate_ok("cmt", client_ip, *COMMENT_RATE):
         err = "rate"
     elif not captcha_ok(captcha):
         err = "captcha"
@@ -1488,9 +1630,9 @@ def add_comment(aid):
     if err:
         return back(err)
     cur = db.execute(
-        "INSERT INTO comments(article_id, parent_id, author_name, ip, content) "
-        "VALUES(?,?,?,?,?)",
-        (aid, parent_id, name, ip_of(), content),
+        "INSERT INTO comments(article_id, parent_id, author_name, ip, ip_geo, content) "
+        "VALUES(?,?,?,?,?,?)",
+        (aid, parent_id, name, client_ip, ip_geo(client_ip), content),
     )
     db.commit()
     session["last_cmt"] = time.time()

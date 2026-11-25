@@ -104,7 +104,7 @@
           <div class="cmt-body">
             <div class="cmt-head">
               <b>{{ c.name }}</b>
-              {% if c.ip %}<span class="cmt-ip" title="IP 地址">{{ c.ip }}</span>{% endif %}
+              {% if c.ip_show %}<span class="cmt-ip"><span class="cmt-ip-addr">{{ c.ip_show }}</span>{% if c.ip_geo %}<span class="cmt-ip-geo">{{ c.ip_geo }}</span>{% endif %}</span>{% endif %}
               <span class="dim small">{{ c.created }}</span>
               <button type="button" class="cmt-reply" data-cid="{{ c.id }}" data-name="{{ c.name }}">回复</button>
               {% if can_edit %}
@@ -125,7 +125,7 @@
                   <div class="cmt-head">
                     <b>{{ r.name }}</b>
                     {% if r.reply_to %}<span class="reply-to">回复 @{{ r.reply_to }}</span>{% endif %}
-                    {% if r.ip %}<span class="cmt-ip" title="IP 地址">{{ r.ip }}</span>{% endif %}
+                    {% if r.ip_show %}<span class="cmt-ip"><span class="cmt-ip-addr">{{ r.ip_show }}</span>{% if r.ip_geo %}<span class="cmt-ip-geo">{{ r.ip_geo }}</span>{% endif %}</span>{% endif %}
                     <span class="dim small">{{ r.created }}</span>
                     <button type="button" class="cmt-reply" data-cid="{{ r.id }}" data-name="{{ r.name }}">回复</button>
                     {% if can_edit %}

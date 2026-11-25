@@ -460,10 +460,9 @@ form.inline-form { display: inline-block; margin: 0; }
 .cmt-body { flex: 1; min-width: 0; }
 .cmt-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 13px; }
 .cmt-head b { color: #4d3b52; }
-.cmt-ip {
-  font-size: 11px; color: var(--dim); opacity: .75;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-}
+.cmt-ip { font-size: 11px; color: var(--dim); opacity: .75; }
+.cmt-ip-addr { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.cmt-ip-geo { margin-left: 5px; font-family: var(--font); letter-spacing: .2px; }
 .mini-del {
   background: none; border: none; color: var(--dim); font-size: 12px; cursor: pointer;
   padding: 0 2px; text-decoration: underline; text-underline-offset: 2px;

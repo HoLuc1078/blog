@@ -138,7 +138,10 @@ uploads/             站长上传的附件（YYYY/MM/<原文件名>.<ext>，**�
   `views` / `created_at` / `updated_at`。新列由 `init_db()` 里的 `ALTER TABLE` 补（`CREATE TABLE IF NOT EXISTS` 不会加列）。
 - **comments**：`id` / `article_id` / `parent_id`（0 = 顶层）/ `author_name` / `ip` / `content` / `created_at`。
   展示时由 `_thread_comments()` 拍平成「顶层 + 其下所有回复」两级；`ip` 由 `ip_of()` 在提交时写入，
-  页面上直接显示（`.cmt-ip`，等宽小字，回复也显示）。
+  `ip_geo` 是「中国 山东济南联通」这种归属地（提交时查一次，查不到留空、内网记「内网」）。
+  页面上的 IP 是**半隐藏**的：游客只看到 `60.**.**.67` + 归属地（`mask_ip()` / `ip_geo()`），
+  **完整 IP 只有站长那份 HTML 里有**（`_thread_comments(owner=…)` 在服务端就决定，不是前端裁剪，
+  也不走任何接口）；站长页面额外带 `Cache-Control: no-store, private`。
 - **uploads**：`id` / `rel`（相对 `uploads/` 的路径，唯一）/ `name`（原始文件名）/ `ext` /
   `kind`（image / video / audio / file）/ `size` / `created_at`。`/files` 页面靠它列出历史附件；
   老库启动时 `SCHEMA` 会自动补这张表，目录里已有的文件由 `_sync_uploads()` 补录。
@@ -237,6 +240,7 @@ uploads/             站长上传的附件（YYYY/MM/<原文件名>.<ext>，**�
 | 改原题传送门 / 标题题号链接 | `app.py` 的 `_clean_problem_url()` / `_problem_id()`（`article()` 里算 `post["problem"]`）+ `templates/article.html` 的 `.art-portal`；标题渲染用 `md_math.title_html()` / `title_text()`，模板里是 `| md_title` / `| md_title_text`（列表卡片套在 `<a>` 里，只能出纯文本，否则链接嵌套） |
 | 改标题锚点 / 目录 | `md_math.py` 的 `_slugify()` / `_heading_anchors()` / `outline()`（锚点 id 形如 `h-标题`，净化白名单 `_HEADING_ID`）+ `templates/article.html` 的 `.art-toc` |
 | 改上传页 /files | `templates/uploads.html` + `static/js/uploads.js` + `app.py` 的 `uploads_page()` / `delete_upload()` / `_sync_uploads()`；`uploads` 表在 `SCHEMA` 里 |
+| 改评论 IP 显示 / 归属地 | `app.py` 的 `mask_ip()` / `ip_geo()` / `_thread_comments(owner=…)` + `templates/article.html` 的 `.cmt-ip`；归属地走 pconline（中文省市 + 运营商），备用 ip-api（运营商是英文） |
 | 改 `:::charge` 的解锁规则 | `app.py` 的 `charge_unlocked()` / `_grant_charge()` + `md_math.md_render(ctx=…)` 的 `ctx` |
 
 ## 7. 改动检查清单
@@ -256,6 +260,7 @@ uploads/             站长上传的附件（YYYY/MM/<原文件名>.<ext>，**�
 - [ ] `:::charge`：游客页面里**搜不到里面的正文**（查看源码也没有）；评论成功后同浏览器立刻可见；把那条评论删掉又变回锁着。
 - [ ] 上传：图片 / 视频 / 文档各传一个（编辑页右侧拖放区 / `/files` 都试）；**在编辑区直接粘贴截图**会自动上传并插入 Markdown；`.html` / `.svg` / 改名的假图片都被拒。
 - [ ] `/files`：拖拽 / 选择 / 粘贴都能传；结果卡片给得出 Markdown 与直链；列表按类型筛选、分页、删除都正常（删完磁盘上也没了）；游客访问跳 `/admin`。
+- [ ] 评论 IP：游客页面源码里只有 `60.**.**.67` + 归属地（搜不到完整地址）；站长登录后能看到完整 IP；内网地址显示「内网」。
 - [ ] 正文图片不透明、按屏幕缩放，点一下能进灯箱（滚轮 / 拖动 / Esc）。
 - [ ] 手机宽度下布局不炸（顶栏、3:1 分栏、编辑器、文件卡片、管理页）。
 - [ ] 改动后确认 `git status` 里没有 `blog.db` / `.secret_key` / `__pycache__` / `uploads/` / `*.bak-*`。
