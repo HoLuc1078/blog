@@ -43,7 +43,7 @@
           <div class="post-head">
             <a class="post-title" href="/a/{{ p.id }}">
               <svg class="icon post-icon" aria-hidden="true" focusable="false"><use href="#{{ post_icon(p) }}"></use></svg>
-              <span class="post-title-text">{{ p.title }}</span>
+              <span class="post-title-text">{{ p.title | md_title_text }}</span>
             </a>
             <span class="pin-badge{% if p.pin <= 0 %} pin-low{% endif %}" title="置顶量">置顶 <b>{{ p.pin }}</b></span>
             {% for t in p.tags %}

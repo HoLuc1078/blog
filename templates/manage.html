@@ -21,9 +21,9 @@
         {% for p in posts %}
         <article class="mg-row{% if p.draft %} is-draft{% endif %}" data-id="{{ p.id }}"
                  data-draft="{{ 1 if p.draft else 0 }}"
-                 data-text="{{ (p.title ~ ' ' ~ (p.tags | join(' '))) | lower }}">
+                 data-text="{{ ((p.title | md_title_text) ~ ' ' ~ (p.tags | join(' '))) | lower }}">
           <div class="mg-head">
-            <a class="mg-title" href="/a/{{ p.id }}">{{ p.title }}</a>
+            <a class="mg-title" href="/a/{{ p.id }}">{{ p.title | md_title_text }}</a>
             <span class="mg-badge">{{ '草稿' if p.draft else '已发布' }}</span>
             <span class="dim small">{{ p.views }} 阅读</span>
             <span class="dim small">{{ p.cmt }} 评论</span>

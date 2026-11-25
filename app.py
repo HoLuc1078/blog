@@ -154,6 +154,7 @@ CREATE TABLE IF NOT EXISTS articles (
     status      TEXT NOT NULL DEFAULT 'published',
     flags       TEXT NOT NULL DEFAULT '',
     icon        TEXT NOT NULL DEFAULT '',
+    problem_url TEXT NOT NULL DEFAULT '',      -- 题解文章的原题链接（可选），文章页顶部出「原题传送门」
     views       INTEGER NOT NULL DEFAULT 0,
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
@@ -263,6 +264,12 @@ def init_db():
         cols = {r[1] for r in conn.execute("PRAGMA table_info(upload_parts)")}
         if cols and "kind" not in cols:
             conn.execute("ALTER TABLE upload_parts ADD COLUMN kind TEXT NOT NULL DEFAULT ''")
+    except sqlite3.Error:
+        pass
+    try:                             # 老库补上原题链接列（CREATE TABLE IF NOT EXISTS 不会加列）
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(articles)")}
+        if cols and "problem_url" not in cols:
+            conn.execute("ALTER TABLE articles ADD COLUMN problem_url TEXT NOT NULL DEFAULT ''")
     except sqlite3.Error:
         pass
     conn.commit()
@@ -785,6 +792,18 @@ def _md_comment_filter(s):
     return md_math.md_render(s or "", strict=True)
 
 
+@app.template_filter("md_title")
+def _md_title_filter(s):
+    """标题里的 ~luogu+题号 出链接。只给文章页 h1 用：列表卡片整个标题本身就是 <a>，不能再套链接。"""
+    return Markup(md_math.title_html(s or ""))
+
+
+@app.template_filter("md_title_text")
+def _md_title_text_filter(s):
+    """标题纯文本：列表卡片 / <title> / 搜索用（~luogu+P1001 → P1001）。"""
+    return md_math.title_text(s or "")
+
+
 @app.before_request
 def _csrf_protect():
     if request.method != "POST":
@@ -1075,6 +1094,11 @@ def article(aid):
     post["tags"] = tag_list(row["tags"])
     post["flags"] = flag_list(row["flags"])
     post["draft"] = draft
+    # 原题传送门：填了链接就用它；没填但标题里写了 ~luoguP1001，自动指向洛谷题目页
+    pid = _problem_id(row["problem_url"]) or _problem_id(row["title"])
+    post["problem"] = (row["problem_url"] or "").strip() or (
+        f"https://www.luogu.com.cn/problem/{pid}" if pid else "")
+    post["problem_label"] = pid
     if not draft:                        # 草稿不计阅读量
         db.execute("UPDATE articles SET views=views+1 WHERE id=?", (aid,))
         db.commit()
@@ -1082,7 +1106,7 @@ def article(aid):
     body_html = md_math.md_render(row["content_md"], ctx=charge_ctx(aid))
     outline = md_math.outline(body_html)   # #标题 快速跳转：目录在文章页右侧
     crows = db.execute(
-        "SELECT id, parent_id, author_name, content, created_at FROM comments "
+        "SELECT id, parent_id, author_name, ip, content, created_at FROM comments "
         "WHERE article_id=? ORDER BY created_at ASC, id ASC", (aid,)
     ).fetchall()
     comments = _thread_comments(crows)
@@ -1106,7 +1130,8 @@ def _thread_comments(rows):
     for r in rows:
         node = {
             "id": r["id"], "name": r["author_name"] or "访客",
-            "content": r["content"], "created": fmt_dt(r["created_at"]),
+            "ip": r["ip"] or "", "content": r["content"],
+            "created": fmt_dt(r["created_at"]),
             "replies": [], "reply_to": "",
         }
         nodes[r["id"]] = node
@@ -1138,11 +1163,42 @@ def _article_payload():
         "status": ST_DRAFT if status == ST_DRAFT else ST_PUBLISHED,
         "flags": clean_flags(src.get("flags")),
         "icon": clean_icon(src.get("icon")),
+        "problem": _clean_problem_url(src.get("problem")),
         "created_input": raw_created,
         "created_utc": parsed if isinstance(parsed, str) else None,
         "created_bad": parsed is False,
         "as_json": request.is_json,
     }
+
+
+_PROBLEM_URL_RE = re.compile(r"(?i)^https?://[^\s/]+\.?[^\s/]*")
+
+
+def _clean_problem_url(value):
+    """题解文章的「原题链接」（可选）：空 → ''，不合法 → None，合法 → 原样存（补全 http 前缀）。"""
+    s = (value or "").strip()
+    if not s:
+        return ""
+    if len(s) > 500 or " " in s or "\n" in s:
+        return None
+    if not re.match(r"(?i)^https?://", s):
+        if "." not in s:
+            return None
+        s = "https://" + s.lstrip("/")
+    return s if _PROBLEM_URL_RE.match(s) else None
+
+
+_PROBLEM_IN_URL = re.compile(r"luogu\.com\.cn/problem/([A-Za-z0-9_]+)")
+
+
+def _problem_id(*texts):
+    """从标题或链接里认出题号（~luoguP1001 / .../problem/P1001），认不出返回 ''。"""
+    for t in texts:
+        t = t or ""
+        m = md_math._LUOGU_REF.search(t) or _PROBLEM_IN_URL.search(t)
+        if m:
+            return md_math._luogu_id(m.group(1))
+    return ""
 
 
 def _to_pin(value):
@@ -1169,6 +1225,12 @@ def _created_error(data):
     return None
 
 
+def _problem_error(data):
+    if data.get("problem") is None:
+        return "原题链接不正确"
+    return None
+
+
 @app.route("/write", methods=["GET", "POST"])
 def write_article():
     gate = _required_owner()
@@ -1177,7 +1239,7 @@ def write_article():
     if request.method == "POST":
         data = _article_payload()
         err = (_validate_article(data["title"], data["content"], data["status"])
-               or _created_error(data))
+               or _created_error(data) or _problem_error(data))
         if err:
             if data["as_json"]:
                 return jsonify(error=err), 400
@@ -1185,6 +1247,7 @@ def write_article():
                      "summary": data["summary"], "tags": data["tags"],
                      "pin": data["pin"], "flags": data["flags"],
                      "icon": data["icon"], "status": data["status"],
+                     "problem_url": data["problem"] or "",
                      "created_at": data["created_utc"] or ""}
             return render_template("editor.html", error=err, post=draft)
         db = get_db()
@@ -1193,10 +1256,11 @@ def write_article():
         created = data["created_utc"] or stamp
         cur = db.execute(
             "INSERT INTO articles(title, summary, content_md, tags, pin, "
-            "status, flags, icon, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "status, flags, icon, problem_url, created_at, updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (data["title"], data["summary"][:300], data["content"],
              data["tags"], data["pin"], data["status"], data["flags"], data["icon"],
-             created, created),
+             data["problem"], created, created),
         )
         db.commit()
         if data["as_json"]:
@@ -1219,7 +1283,7 @@ def edit_article(aid):
     if request.method == "POST":
         data = _article_payload()
         err = (_validate_article(data["title"], data["content"], data["status"])
-               or _created_error(data))
+               or _created_error(data) or _problem_error(data))
         if err:
             if data["as_json"]:
                 return jsonify(error=err), 400
@@ -1228,16 +1292,19 @@ def edit_article(aid):
                          summary=data["summary"], tags=data["tags"],
                          pin=data["pin"], flags=data["flags"], icon=data["icon"],
                          status=data["status"],
+                         problem_url=data["problem"] if data["problem"] is not None
+                         else row["problem_url"],
                          created_at=data["created_utc"] or row["created_at"])
             return render_template("editor.html", error=err, post=draft)
         # 只有「发布」才刷新修改时间；存草稿不动它（草稿本来就不该出现在修改日志里）
         updated = now_str() if data["status"] == ST_PUBLISHED else row["updated_at"]
         db.execute(
             "UPDATE articles SET title=?, summary=?, content_md=?, tags=?, pin=?, "
-            "status=?, flags=?, icon=?, created_at=?, updated_at=? WHERE id=?",
+            "status=?, flags=?, icon=?, problem_url=?, created_at=?, updated_at=? "
+            "WHERE id=?",
             (data["title"], data["summary"][:300], data["content"], data["tags"],
              data["pin"], data["status"], data["flags"], data["icon"],
-             data["created_utc"] or row["created_at"], updated, aid),
+             data["problem"], data["created_utc"] or row["created_at"], updated, aid),
         )
         db.commit()
         if data["as_json"]:

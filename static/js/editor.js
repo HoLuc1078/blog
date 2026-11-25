@@ -10,6 +10,8 @@
   var tagInputEl = $("edTagInput");
   var tagListEl = $("edTagList");
   var pinEl = $("edPin");
+  var problemEl = $("edProblem");
+  var problemWrapEl = $("edProblemWrap");
   var createdEl = $("edCreated");
   var iconEl = $("edIcon");
   var previewEl = $("edPreview");
@@ -32,8 +34,15 @@
     .filter(function (s) { return s; })
     .slice(0, MAX_TAGS);
 
+  // 原题链接只对「题解」文章有意义：打了题解标签才显示这个输入框
+  function syncProblem() {
+    if (!problemWrapEl) return;
+    problemWrapEl.hidden = tags.indexOf("题解") < 0;
+  }
+
   function renderTags() {
     if (tagsEl) tagsEl.value = tags.join(",");
+    syncProblem();
     if (!tagListEl) return;
     tagListEl.textContent = "";
     tags.forEach(function (t) {
@@ -188,6 +197,7 @@
     saveTimer = setTimeout(function () { saveDraft(false); }, 900);
   });
   if (tagInputEl) tagInputEl.addEventListener("input", scheduleDraft);
+  if (problemEl) problemEl.addEventListener("input", scheduleDraft);
   if (pinEl) pinEl.addEventListener("input", scheduleDraft);
   if (createdEl) createdEl.addEventListener("input", scheduleDraft);
   [].slice.call(document.querySelectorAll(".ed-flag")).forEach(function (c) {
@@ -210,6 +220,7 @@
         created: createdEl ? createdEl.value : "",
         flags: flagValues(),
         icon: iconEl ? iconEl.value : "",
+        problem: problemEl ? problemEl.value.trim() : "",
         ts: Date.now()
       };
       localStorage.setItem(DRAFT_KEY, JSON.stringify(data));
@@ -243,6 +254,8 @@
         });
       }
       if (d.icon) setIcon(d.icon);
+      if (problemEl && d.problem) problemEl.value = d.problem;
+      syncProblem();
       toast("已恢复草稿 " + new Date(d.ts).toLocaleString(), "ok");
       onInput();
     }
@@ -298,6 +311,7 @@
       created: createdEl ? createdEl.value : "",
       flags: flagValues(),
       icon: iconEl ? iconEl.value : "",
+      problem: problemEl ? problemEl.value.trim() : "",
       status: st
     };
   }

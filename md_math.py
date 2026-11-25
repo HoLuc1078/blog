@@ -21,7 +21,8 @@ Markdown 语法，外加本站原有的 LaTeX 支持。
 ✅ 反 AI 水印：`::anti-ai[隐藏文字]`（不可见，但复制时会带走）
 ✅ 表格样式：`::cute-table{tuack|three}[表 1]`
 ✅ 视频引用（本站扩展）：`~[标题](地址)` → 只出一张外链卡片，不内嵌 <video> / iframe
-✅ 洛谷题目（本站扩展）：`~luogu+P1001` → 自动变成题目链接（CF1999A / AT_abc001_a 同样认）
+✅ 洛谷题目（本站扩展）：`~luogu+P1001` → 自动变成题目链接（CF1999A / AT_abc001_a 同样认；
+   `+` 可省写成 `~luoguP1001`，文章标题里也认）
 ✅ 文件卡片（本站扩展）：`*[文件名](地址)` → 卡片样式，点击即下载
 ✅ 评论解锁（本站扩展）：`:::charge[标题]` —— 没在本页评论过的访客看不到内部内容，
    而且锁定时内部内容**根本不进 HTML**（不是用 CSS 遮住），查看源码也拿不到
@@ -67,6 +68,7 @@ Markdown 语法，外加本站原有的 LaTeX 支持。
 
 import re
 import threading
+from html import escape as _html_escape
 from html import unescape as _html_unescape
 from html.parser import HTMLParser
 from xml.etree import ElementTree as ET
@@ -662,8 +664,9 @@ _AUTOLINK = re.compile(
     r"(?<![\w/\"'=(<\[`>])(https?://[^\s<>\"'`）】」]+)")
 _AUTOLINK_TAIL = re.compile(r"[.,;:!?、。，；：！？]+$")
 
-# 洛谷题目快捷引用：~luogu+P1001 / ~luogu+CF1999A / ~luogu+AT_abc001_a
-_LUOGU_REF = re.compile(r"(?<![0-9A-Za-z_~])~luogu\+([A-Za-z]{1,4}(?:_[A-Za-z0-9]+)*[0-9][A-Za-z0-9_]*)")
+# 洛谷题目快捷引用：~luogu+P1001 / ~luoguP1001 / ~luogu+CF1999A / ~luogu+AT_abc001_a
+# 「+」可省：标题里写 ~luoguP1001 同样出链接（正文里两种写法都认）
+_LUOGU_REF = re.compile(r"(?<![0-9A-Za-z_~])~luogu\+?([A-Za-z]{1,4}(?:_[A-Za-z0-9]+)*[0-9][A-Za-z0-9_]*)")
 _LUOGU_CASE = re.compile(r"^([A-Za-z]+)(.*)$")
 
 
@@ -673,16 +676,27 @@ def _luogu_id(raw):
     return m.group(1).upper() + m.group(2) if m else raw.upper()
 
 
+def _luogu_link(pid):
+    return (f'<a class="md-luogu" href="https://www.luogu.com.cn/problem/{pid}"'
+            f' target="_blank" rel="noopener">{pid}</a>')
+
+
+def title_html(text):
+    """标题渲染：转义后只把 ~luogu+题号 换成题目链接（标题不跑整条 Markdown 管线）。"""
+    return _LUOGU_REF.sub(lambda m: _luogu_link(_luogu_id(m.group(1))),
+                          _html_escape(text or ""))
+
+
+def title_text(text):
+    """标题的纯文本版（去掉 ~luogu 前缀，只留题号）：给 <title>、列表卡片用。"""
+    return _LUOGU_REF.sub(lambda m: _luogu_id(m.group(1)), text or "")
+
+
 def _apply_inline_extras(text):
     """删除线 + 洛谷题目链接 + 裸链接自动识别（此时代码与公式已换成私有代理字符）。"""
     text = _STRIKE.sub(lambda m: "<del>" + m.group(1) + "</del>", text)
 
-    def _luogu(m):
-        pid = _luogu_id(m.group(1))
-        return (f'<a class="md-luogu" href="https://www.luogu.com.cn/problem/{pid}"'
-                f' target="_blank" rel="noopener">{pid}</a>')
-
-    text = _LUOGU_REF.sub(_luogu, text)
+    text = _LUOGU_REF.sub(lambda m: _luogu_link(_luogu_id(m.group(1))), text)
 
     def _link(m):
         url = m.group(1)

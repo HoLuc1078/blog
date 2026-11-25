@@ -18,7 +18,7 @@
           <div class="post-head">
             <a class="post-title" href="/a/{{ p.id }}/edit">
               <svg class="icon post-icon" aria-hidden="true" focusable="false"><use href="#{{ post_icon(p) }}"></use></svg>
-              <span class="post-title-text">{{ p.title }}</span>
+              <span class="post-title-text">{{ p.title | md_title_text }}</span>
             </a>
             {% for t in p.tags %}<span class="cat-tag">{{ t }}</span>{% endfor %}
             {% for f in p.flags %}<span class="flag-tag flag-{{ f.key }}">{{ f.label }}</span>{% endfor %}

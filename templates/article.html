@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ post.title }} · {{ site.site_title }}{% endblock %}
+{% block title %}{{ post.title | md_title_text }} · {{ site.site_title }}{% endblock %}
 {% block content %}
 <div class="layout">
   <main class="main-col">
@@ -7,10 +7,17 @@
     {{ post_icon_sprites([post]) }}
 
     <article class="glass art-card">
+      {% if post.problem %}
+      <a class="art-portal" href="{{ post.problem }}" target="_blank" rel="noopener">
+        <span class="art-portal-tag">原题传送门</span>
+        {% if post.problem_label %}<b>{{ post.problem_label }}</b>{% endif %}
+        <svg class="art-portal-go" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+      </a>
+      {% endif %}
       <header class="art-head">
         <h1 class="art-title">
           <svg class="icon post-icon" aria-hidden="true" focusable="false"><use href="#{{ post_icon(post) }}"></use></svg>
-          <span>{{ post.title }}</span>
+          <span>{{ post.title | md_title }}</span>
         </h1>
         <div class="art-meta dim">
           {% if post.draft %}<span class="draft-badge">草稿</span>{% endif %}
@@ -97,6 +104,7 @@
           <div class="cmt-body">
             <div class="cmt-head">
               <b>{{ c.name }}</b>
+              {% if c.ip %}<span class="cmt-ip" title="IP 地址">{{ c.ip }}</span>{% endif %}
               <span class="dim small">{{ c.created }}</span>
               <button type="button" class="cmt-reply" data-cid="{{ c.id }}" data-name="{{ c.name }}">回复</button>
               {% if can_edit %}
@@ -117,6 +125,7 @@
                   <div class="cmt-head">
                     <b>{{ r.name }}</b>
                     {% if r.reply_to %}<span class="reply-to">回复 @{{ r.reply_to }}</span>{% endif %}
+                    {% if r.ip %}<span class="cmt-ip" title="IP 地址">{{ r.ip }}</span>{% endif %}
                     <span class="dim small">{{ r.created }}</span>
                     <button type="button" class="cmt-reply" data-cid="{{ r.id }}" data-name="{{ r.name }}">回复</button>
                     {% if can_edit %}

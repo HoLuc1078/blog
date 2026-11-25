@@ -402,6 +402,21 @@ form.inline-form { display: inline-block; margin: 0; }
   border-left: 3px solid var(--accent); line-height: 1.7;
   background: #fff7fb;
 }
+/* 题解文章顶部的「原题传送门」：填了原题链接、或标题里写了 ~luoguP1001 才出现 */
+.art-portal {
+  display: flex; align-items: center; gap: 8px;
+  margin: -6px 0 16px; padding: 8px 14px;
+  font-size: 13px; color: var(--accent-deep); text-decoration: none;
+  border-left: 3px solid var(--accent);
+  background: rgba(var(--tint), .16);
+}
+.art-portal:hover { background: rgba(var(--tint), .32); }
+.art-portal-tag { font-weight: 800; letter-spacing: .06em; }
+.art-portal b { font-weight: 800; }
+.art-portal-go {
+  width: 14px; height: 14px; margin-left: auto;
+  fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
 .art-body { padding: 14px 2px 8px; }
 /* 正文目录：从正文里的标题自动长出来，两个以上标题才显示 */
 .art-toc {
@@ -441,6 +456,10 @@ form.inline-form { display: inline-block; margin: 0; }
 .cmt-body { flex: 1; min-width: 0; }
 .cmt-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 13px; }
 .cmt-head b { color: #4d3b52; }
+.cmt-ip {
+  font-size: 11px; color: var(--dim); opacity: .75;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
 .mini-del {
   background: none; border: none; color: var(--dim); font-size: 12px; cursor: pointer;
   padding: 0 2px; text-decoration: underline; text-underline-offset: 2px;
@@ -811,6 +830,8 @@ body.editor-page { overflow: hidden; }
 }
 .side-title { margin: 0 0 10px; font-size: 14px; letter-spacing: 1px; color: var(--ed-ink); }
 .side-textarea { font-size: 13px; }
+.ed-problem { margin-top: 14px; }
+.ed-problem-input { width: 100%; font-size: 13px; }
 .side-publish { margin-bottom: 8px; }
 
 /* 深色玻璃里的控件与预览配色 */

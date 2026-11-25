@@ -78,6 +78,13 @@
           <input type="hidden" id="edTags" value="{{ post.tags if post else '' }}">
         </div>
 
+        <div class="ed-problem" id="edProblemWrap" hidden>
+          <h4 class="side-title">原题链接</h4>
+          <input type="text" id="edProblem" class="ed-problem-input" maxlength="500"
+                 spellcheck="false" autocomplete="off" placeholder="原题链接…"
+                 value="{{ post.problem_url if post else '' }}">
+        </div>
+
         <h4 class="side-title">图标</h4>
         {% set all_icons = post_icons() %}
         <div class="icon-tools">

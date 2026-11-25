@@ -51,7 +51,8 @@ set DEBUG=1 && python app.py                 # cmd
 app.py               Flask 后端：全部路由 + 配置 + 图标 + 验证码 + 限流 + 安全头。
                      它是全站唯一的路由入口，改动前先读文末的模块结构注释。
 md_math.py           Markdown + LaTeX 渲染管线：洛谷语法（折叠框 / 三线表 / 代码行号 /
-                     题记 / cute-table / anti-ai 水印…）+ 本站扩展语法（~luogu+题号 题目链接、
+                     题记 / cute-table / anti-ai 水印…）+ 本站扩展语法（~luogu+题号 / ~luogu题号 题目链接、
+                     标题里也认（title_html() / title_text()）、
                      ~[]() 外链卡片、*[]() 文件卡片、:::charge 评论解锁）+ KaTeX 公式 +
                      标题锚点 / 目录（_heading_anchors() / outline()）+ HTML 白名单净化。
                      渲染顺序、私有代理字符表、以及「新语法必须另占一段代理字符」的
@@ -133,9 +134,11 @@ uploads/             站长上传的附件（YYYY/MM/<原文件名>.<ext>，**�
 
 - **articles**：`id` / `title` / `summary` / `content_md` / `tags`（CSV，最多 12 个、每个 ≤20 字）/
   `pin`（置顶量 -999–999，可为负数，越小越靠后）/ `status`（`published` | `draft`）/ `flags`（CSV：unsafe, negative, nonacademic）/
-  `icon`（图标名，空 = 用默认 `icon-sakura`）/ `views` / `created_at` / `updated_at`。
+  `icon`（图标名，空 = 用默认 `icon-sakura`）/ `problem_url`（题解文章的原题链接，空 = 不显示传送门）/
+  `views` / `created_at` / `updated_at`。新列由 `init_db()` 里的 `ALTER TABLE` 补（`CREATE TABLE IF NOT EXISTS` 不会加列）。
 - **comments**：`id` / `article_id` / `parent_id`（0 = 顶层）/ `author_name` / `ip` / `content` / `created_at`。
-  展示时由 `_thread_comments()` 拍平成「顶层 + 其下所有回复」两级。
+  展示时由 `_thread_comments()` 拍平成「顶层 + 其下所有回复」两级；`ip` 由 `ip_of()` 在提交时写入，
+  页面上直接显示（`.cmt-ip`，等宽小字，回复也显示）。
 - **uploads**：`id` / `rel`（相对 `uploads/` 的路径，唯一）/ `name`（原始文件名）/ `ext` /
   `kind`（image / video / audio / file）/ `size` / `created_at`。`/files` 页面靠它列出历史附件；
   老库启动时 `SCHEMA` 会自动补这张表，目录里已有的文件由 `_sync_uploads()` 补录。
@@ -231,6 +234,7 @@ uploads/             站长上传的附件（YYYY/MM/<原文件名>.<ext>，**�
 | 改上传的类型限制 | `app.py` 的 `UPLOAD_KINDS` / `_magic_type()`（**没有大小上限**，别再加 MAX_UPLOAD*）；前端在 `static/js/uploader.js`（分片、进度、续传） |
 | 改分片上传协议 | `app.py` 的 `/api/upload/init|chunk|complete|abort` + `CHUNK_SIZE` / `MAX_CHUNK` / `upload_parts` 表；前端 `static/js/uploader.js` |
 | 改时间语义 / 后台批量改文章 | `app.py` 的 `write_article()` / `edit_article()` / `api_manage_article()` + `templates/manage.html` / `static/js/manage.js` |
+| 改原题传送门 / 标题题号链接 | `app.py` 的 `_clean_problem_url()` / `_problem_id()`（`article()` 里算 `post["problem"]`）+ `templates/article.html` 的 `.art-portal`；标题渲染用 `md_math.title_html()` / `title_text()`，模板里是 `| md_title` / `| md_title_text`（列表卡片套在 `<a>` 里，只能出纯文本，否则链接嵌套） |
 | 改标题锚点 / 目录 | `md_math.py` 的 `_slugify()` / `_heading_anchors()` / `outline()`（锚点 id 形如 `h-标题`，净化白名单 `_HEADING_ID`）+ `templates/article.html` 的 `.art-toc` |
 | 改上传页 /files | `templates/uploads.html` + `static/js/uploads.js` + `app.py` 的 `uploads_page()` / `delete_upload()` / `_sync_uploads()`；`uploads` 表在 `SCHEMA` 里 |
 | 改 `:::charge` 的解锁规则 | `app.py` 的 `charge_unlocked()` / `_grant_charge()` + `md_math.md_render(ctx=…)` 的 `ctx` |
@@ -244,7 +248,7 @@ uploads/             站长上传的附件（YYYY/MM/<原文件名>.<ext>，**�
 - [ ] 首页：文章列表、过滤三连（**「不显示不安全」默认勾选**）、标签 chips、翻页、**每页篇数手输**（输 1 / 6 / 200 / 999 / 清空 / 非数字）都正常。
 - [ ] 未解锁时访问 `/write`、`/drafts`，游客访问草稿链接 → 行为分别是跳 `/admin`、404。
 - [ ] 发文 / 改文 / 存草稿 / 发布草稿 / 删除；评论 + 回复 + 删除 + 验证码。
-- [ ] 扩展语法：`~luogu+P1001` 出题目链接；`~[标题](任意地址)` 只出外链卡片（**不再内嵌视频 / iframe**）；`*[文件名](地址)` 点得动。
+- [ ] 扩展语法：`~luogu+P1001` / `~luoguP1001` 出题目链接（标题里也出）；题解文章填了原题链接（或标题写了题号）时文章顶部有「原题传送门」；`~[标题](任意地址)` 只出外链卡片（**不再内嵌视频 / iframe**）；`*[文件名](地址)` 点得动。
 - [ ] 标题 `#` 锚点：正文里每个标题都有 hover 才显示的 `#`，点了 URL 带上 `#h-…`；两篇以上标题的文章页顶部有目录。
 - [ ] 时间：新建文章显示「创建于」，文章页**没有**「修改于」；去编辑页改完点发布，才出现「修改于」。
 - [ ] `/manage`（仅站长可见）：改置顶量 / 创建时间 / 修改时间 / 状态并保存，刷新后仍在；把修改时间改早于创建时间会被顶成创建时间。
