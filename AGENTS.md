@@ -226,7 +226,7 @@ uploads/             站长上传的附件（YYYY/MM/<原文件名>.<ext>，**�
 | 改 Markdown / LaTeX 语法或净化白名单 | `md_math.py`（并同步 README 的语法清单） |
 | 改首页卡片、过滤条、翻页区 | `templates/index.html` + `static/js/index.js` + `static/css/style.css` |
 | 改编辑器界面与交互 | `templates/editor.html` + `static/js/editor.js` |
-| 改配色 / 主题档位 | `static/css/style.css` 的 CSS 变量；想让主色跟着背景图走则开 `THEME_FROM_BG=1` |
+| 改配色 / 主题档位 | `static/css/style.css` 的 CSS 变量；暗黑 / 护眼各有一整块 `html[data-theme="..."]` 变量。护眼档是**整套米黄纸底色 + 底图层换米黄纱**，不是只叠一层暖色盖层（盖层压不了亮度，白面板还是白的）；想让主色跟着背景图走则开 `THEME_FROM_BG=1` |
 | 加图标 | 站内那 27 个加进 `static/icons-local.svg` + `app.py` 的 `LOCAL_ICONS`；iconfont 的丢进 `static/icons.svg`；纯界面图标放 `templates/icons.html`（三处都自动识别，按 mtime 缓存） |
 | 改站点文案 / 昵称 / 链接的默认值 | `app.py` 的 `load_cfg()` 与 `templates/author_col.html` |
 | 加 / 改扩展语法（视频、文件卡片、`:::charge` 之类） | `md_math.py`：行内指令加在 `_substitute_media` 那一套里，容器加在 `_render_container`；**新占一段私有代理字符**（第 5 节第 15 条），并同步 README 的语法清单 |

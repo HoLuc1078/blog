@@ -1452,6 +1452,7 @@ def plain_excerpt(content, limit=150):
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", text)
     text = re.sub(r"[~*]\[([^\]]*)\]\([^)]*\)", r"\1", text)   # ~[视频] / *[文件] 只留标题
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"~luogu\+?([A-Za-z]{1,4}(?:_[A-Za-z0-9]+)*[0-9][A-Za-z0-9_]*)", r"\1", text)
     text = re.sub(r"^\s{0,3}#{1,6}\s*", "", text, flags=re.M)
     text = re.sub(r"^\s*>\s?", "", text, flags=re.M)
     text = re.sub(r"^\s*([-*+]|\d+[.)])\s+(\[[ xX]\]\s*)?", "", text, flags=re.M)

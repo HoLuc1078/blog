@@ -1100,7 +1100,7 @@ body.editor-page { overflow: hidden; }
 .theme-tint {
   position: fixed; inset: 0; z-index: 8000; pointer-events: none;
   display: none;
-  background: rgba(255, 197, 120, calc(var(--care-strength) * var(--care-tint, .30)));
+  background: rgba(255, 197, 120, calc(var(--care-strength) * var(--care-tint, .26)));
   transition: background-color .25s ease;
 }
 html[data-theme="care"] .theme-tint { display: block; }
@@ -1127,6 +1127,46 @@ html[data-theme="care"] .care-range { display: inline-flex; }
   background: none; border: none; accent-color: var(--accent-deep);
 }
 .care-range input:focus { box-shadow: none; }
+
+/* ---------- 护眼档真正的底色（米黄纸）----------
+   以前护眼只加一层暖色半透明盖层，白面板 / 白顶栏 / 白色底纱一点没变，
+   数学上减不了亮度（白色叠 25% 橘色仍然接近纯白），看着和浅色档一样刺眼。
+   这里换成整套米黄纸色调：面板、顶栏、卡片、背景纱全部降亮度，暖色盖层只负责压蓝光。 */
+html[data-theme="care"] {
+  color-scheme: light;
+  --bg-base: #f1e9d9;
+  --bg-grad: linear-gradient(160deg, #f3ebdb 0%, #efe6d3 55%, #ece4d4 100%);
+  --glass: rgba(250, 244, 231, 0.90);
+  --glass-strong: rgba(252, 247, 236, 0.97);
+  --glass-hi: rgba(252, 247, 236, 0.96);
+  --glass-lo: rgba(247, 240, 225, 0.88);
+  --topbar-bg: #f6eedd;
+  --solid-deep: #ecd8bd;
+  --solid-side: #f2e6d1;
+  --solid-board: #f5ebd8;
+  --solid-card: #faf5e8;
+  --card-hover: #f3e9d5;
+  --code-bg: #efe3cc;
+  /* 文字再压深一档：暖色盖层压在所有内容之上，会把字一起冲淡，不加深就掉到 4.3:1 左右 */
+  --text: #3b3126;
+  --dim: rgba(59, 49, 38, 0.62);
+  --accent-ink: #3a2c26;
+  --border: rgba(176, 145, 106, 0.40);
+  --border-soft: rgba(176, 145, 106, 0.22);
+  --shadow: 0 10px 26px rgba(118, 95, 64, 0.10);
+}
+/* 底图上的白纱换成米黄纱：白纱是在提亮，米黄纱才压得住 */
+html[data-theme="care"] .bg::after {
+  background: linear-gradient(180deg, rgba(246, 236, 216, 0.62),
+              rgba(244, 234, 212, 0.50) 40%, rgba(242, 232, 210, 0.68));
+}
+html[data-theme="care"] .theme-picker { background: rgba(250, 244, 231, 0.55); }
+html[data-theme="care"] .btn:not(.primary):not(.btn-primary) { background: rgba(250, 244, 231, 0.62); }
+html[data-theme="care"] .btn:hover { background: #fbf6ea; }
+html[data-theme="care"] select option { background: #faf5e8; }
+html[data-theme="care"] ::selection { background: #e7d6b8; color: #4a3a33; }
+/* 首页列表头的粉带在米黄底上会跳出来，压暗一档 */
+html[data-theme="care"] .latest-head { background: linear-gradient(120deg, #cf90a8, #bd8099); }
 
 /* ---------- 暗黑模式（配色参考 cnblogs /yc-lain 的暗黑色系） ---------- */
 html[data-theme="dark"] {
