@@ -69,17 +69,6 @@
       </div>
       {% endif %}
 
-      {% if recent_posts %}
-      <div class="link-sec">
-        <div class="link-title">最近文章 · Recent</div>
-        <ul class="author-links recent-links">
-          {% for p in recent_posts %}
-          <li><a href="/a/{{ p.id }}"><span class="dot" aria-hidden="true"></span>{{ p.title }}</a></li>
-          {% endfor %}
-        </ul>
-      </div>
-      {% endif %}
-
       {% if is_owner %}
       <button class="btn ghost edit-author-btn" type="button" id="editAuthorBtn">编辑作者栏</button>
       {% endif %}

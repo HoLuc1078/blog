@@ -366,22 +366,15 @@
   var save2 = $("edSave2");
   if (save2) save2.addEventListener("click", function () { send("draft"); });
 
-  /* ---------- 附件上传（仅站长）：粘贴 / 拖入图片会自动上传并插入 Markdown ---------- */
+  /* ---------- 附件上传（仅站长）：粘贴 / 拖入 / 侧栏选择，一律走分片上传 ---------- */
   var uploadsEl = $("edUploads");
-  var toolStateEl = $("edToolState");
   var fileInputEl = $("edFileInput");
-  var uploading = 0;
-
-  function csrf() {
-    var m = document.querySelector('meta[name="csrf-token"]');
-    return m ? m.getAttribute("content") : "";
-  }
+  var dropEl = $("edDrop");
+  var pickEl = $("edPick");
 
   function fmtSize(n) {
-    n = Number(n) || 0;
-    if (n < 1024) return n + " B";
-    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
-    return (n / 1024 / 1024).toFixed(2) + " MB";
+    return window.petalUpload && window.petalUpload.fmtSize
+      ? window.petalUpload.fmtSize(n) : (n + " B");
   }
 
   function copyText(text, okMsg) {
@@ -413,16 +406,53 @@
     onInput();
   }
 
-  /* 上传中：按钮置灰 + 工具条右侧报进度（传了几个还剩几个，是有用的信息） */
-  function setUploading() {
-    var b = $("edToolUpload");
-    if (b) b.disabled = uploading > 0;
-    if (toolStateEl) {
-      toolStateEl.textContent = uploading ? "正在上传 " + uploading + " 个文件…" : "";
-    }
+  /* 上传中的占位行：文件名 + 进度条 + 百分比，传完原地换成正常的附件行 */
+  function addPendingItem(file) {
+    var row = document.createElement("div");
+    row.className = "ed-up-item ed-up-pending";
+    var head = document.createElement("span");
+    head.className = "ed-up-ext";
+    var m = /\.([a-z0-9]{1,5})$/i.exec(file.name || "");
+    head.textContent = m ? m[1].toUpperCase() : "…";
+    var body = document.createElement("div");
+    body.className = "ed-up-body";
+    var name = document.createElement("div");
+    name.className = "ed-up-name";
+    var label = document.createElement("span");
+    label.textContent = (file.name || "文件") + " · " + fmtSize(file.size);
+    var pct = document.createElement("span");
+    pct.className = "ed-up-pct";
+    pct.textContent = "0%";
+    name.appendChild(label);
+    name.appendChild(pct);
+    var bar = document.createElement("div");
+    bar.className = "ed-up-progress";
+    var fill = document.createElement("i");
+    fill.className = "ed-up-bar";
+    bar.appendChild(fill);
+    body.appendChild(name);
+    body.appendChild(bar);
+    row.appendChild(head);
+    row.appendChild(body);
+    if (uploadsEl) uploadsEl.insertBefore(row, uploadsEl.firstChild);
+    return {
+      el: row,
+      set: function (p) {
+        var v = Math.max(0, Math.min(100, Math.round((p || 0) * 100)));
+        pct.textContent = v + "%";
+        fill.style.width = v + "%";
+      },
+      fail: function (msg) {
+        row.classList.remove("ed-up-pending");
+        row.classList.add("ed-up-failed");
+        pct.textContent = msg || "失败";
+        fill.style.width = "100%";
+      },
+      drop: function () { if (row.parentNode) row.parentNode.removeChild(row); }
+    };
   }
 
-  function addUploadItem(f) {
+  function addUploadItem(f, ph) {
     if (!uploadsEl) return;
     var row = document.createElement("div");
     row.className = "ed-up-item";
@@ -462,42 +492,43 @@
     body.appendChild(acts);
     row.appendChild(head);
     row.appendChild(body);
-    uploadsEl.insertBefore(row, uploadsEl.firstChild);
-    while (uploadsEl.children.length > 8) uploadsEl.removeChild(uploadsEl.lastChild);
+    uploadsEl.insertBefore(row, ph && ph.parentNode === uploadsEl ? ph : uploadsEl.firstChild);
+    if (ph) ph.drop();
+    while (uploadsEl.children.length > 12) {
+      var last = uploadsEl.lastChild;
+      if (!last || last.classList.contains("ed-up-pending")) break;
+      uploadsEl.removeChild(last);
+    }
   }
 
+  /* 逐个上传（并发容易把带宽切成碎片，进度也看不清） */
   function uploadFiles(files, autoInsert) {
-    if (!files || !files.length) return;
-    var fd = new FormData();
-    for (var i = 0; i < files.length; i++) {
-      fd.append("file", files[i], files[i].name || ("paste-" + Date.now() + ".png"));
-    }
-    uploading++;
-    setUploading();
-    fetch("/api/upload", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "X-CSRF-Token": csrf() },
-      body: fd
-    }).then(function (res) {
-      return res.json().catch(function () { return {}; });
-    }).then(function (j) {
-      uploading--;
-      setUploading();
-      if (!j.ok || !j.files || !j.files.length) {
-        if (j.need_owner) { toast("站长口令未解锁", "err"); return; }
-        toast(j.error || "上传失败", "err");
-        return;
+    var list = Array.prototype.slice.call(files || []);
+    if (!list.length) return Promise.resolve();
+    if (!window.petalUpload) { toast("上传脚本没加载出来，刷新一下", "err"); return Promise.resolve(); }
+    var results = [];
+    var okCount = 0;
+    var chain = Promise.resolve();
+    list.forEach(function (file) {
+      var ph = addPendingItem(file);
+      chain = chain.then(function () {
+        return window.petalUpload(file, {
+          onProgress: function (sent, total, pct) { ph.set(pct); }
+        }).then(function (entry) {
+          okCount++;
+          results.push(entry);
+          addUploadItem(entry, ph.el);
+        }).catch(function (err) {
+          ph.fail((err && err.message) || "上传失败");
+          toast((err && err.message) || "上传失败", "err");
+        });
+      });
+    });
+    return chain.then(function () {
+      if (autoInsert && results.length) {
+        insertTemplate(results.map(function (f) { return f.markdown; }).join("\n") + "\n");
       }
-      j.files.forEach(addUploadItem);
-      if (autoInsert) {
-        insertTemplate(j.files.map(function (f) { return f.markdown; }).join("\n") + "\n");
-      }
-      toast("已上传 " + j.files.length + " 个文件", "ok");
-    }).catch(function () {
-      uploading--;
-      setUploading();
-      toast("网络错误，上传失败", "err");
+      if (okCount) toast("已上传 " + okCount + " 个文件", "ok");
     });
   }
 
@@ -516,7 +547,7 @@
     uploadFiles(files, true);
   });
 
-  /* 拖拽：把文件拖到编辑区也会上传 */
+  /* 拖拽：文件拖到编辑区或侧栏方块都会上传 */
   function hasFiles(dt) {
     if (!dt) return false;
     var t = dt.types || [];
@@ -541,10 +572,25 @@
     uploadFiles(e.dataTransfer.files, true);
   });
 
-  /* 工具条按钮 */
-  var toolUpload = $("edToolUpload");
-  if (toolUpload && fileInputEl) {
-    toolUpload.addEventListener("click", function () { fileInputEl.click(); });
+  if (dropEl) {
+    ["dragenter", "dragover"].forEach(function (ev) {
+      dropEl.addEventListener(ev, function (e) {
+        if (!hasFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        dropEl.classList.add("over");
+      });
+    });
+    dropEl.addEventListener("dragleave", function () { dropEl.classList.remove("over"); });
+    dropEl.addEventListener("drop", function (e) {
+      if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
+      e.preventDefault();
+      dropEl.classList.remove("over");
+      uploadFiles(e.dataTransfer.files, false);
+    });
+  }
+
+  if (pickEl && fileInputEl) {
+    pickEl.addEventListener("click", function () { fileInputEl.click(); });
   }
   if (fileInputEl) {
     fileInputEl.addEventListener("change", function () {
@@ -552,37 +598,7 @@
       this.value = "";
     });
   }
-  var toolImage = $("edToolImage");
-  if (toolImage) {
-    toolImage.addEventListener("click", function () {
-      var tpl = "![说明](图片地址)";
-      insertTemplate(tpl, tpl.indexOf("图片地址"), tpl.indexOf("图片地址") + 4);
-    });
-  }
-  var toolVideo = $("edToolVideo");
-  if (toolVideo) {
-    toolVideo.addEventListener("click", function () {
-      var tpl = "~[视频标题](视频地址)";
-      insertTemplate(tpl, tpl.indexOf("视频地址"), tpl.indexOf("视频地址") + 4);
-    });
-  }
-  var toolFile = $("edToolFile");
-  if (toolFile) {
-    toolFile.addEventListener("click", function () {
-      var tpl = "*[文件名](文件地址)";
-      insertTemplate(tpl, tpl.indexOf("文件地址"), tpl.indexOf("文件地址") + 4);
-    });
-  }
-  var toolCharge = $("edToolCharge");
-  if (toolCharge) {
-    toolCharge.addEventListener("click", function () {
-      var v = contentEl.value, s = contentEl.selectionStart, e = contentEl.selectionEnd;
-      var sel = v.slice(s, e) || "这里写要藏起来的正文";
-      var tpl = ":::charge[评论后可见]\n" + sel + "\n:::";
-      var pad = (s > 0 && v[s - 1] !== "\n" ? "\n\n" : "") + tpl + "\n\n";
-      insertTemplate(pad, pad.indexOf(sel), pad.indexOf(sel) + sel.length);
-    });
-  }
+
 
   /* ---------- 启动 ---------- */
   renderTags();

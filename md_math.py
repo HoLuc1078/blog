@@ -20,7 +20,8 @@ Markdown 语法，外加本站原有的 LaTeX 支持。
 ✅ 题记：`:::epigraph[——署名]`（署名移到末尾并右对齐）
 ✅ 反 AI 水印：`::anti-ai[隐藏文字]`（不可见，但复制时会带走）
 ✅ 表格样式：`::cute-table{tuack|three}[表 1]`
-✅ 视频（本站扩展）：`~[标题](地址)` → 直链视频走 <video>；B 站 / YouTube 自动转内嵌播放器
+✅ 视频引用（本站扩展）：`~[标题](地址)` → 只出一张外链卡片，不内嵌 <video> / iframe
+✅ 洛谷题目（本站扩展）：`~luogu+P1001` → 自动变成题目链接（CF1999A / AT_abc001_a 同样认）
 ✅ 文件卡片（本站扩展）：`*[文件名](地址)` → 卡片样式，点击即下载
 ✅ 评论解锁（本站扩展）：`:::charge[标题]` —— 没在本页评论过的访客看不到内部内容，
    而且锁定时内部内容**根本不进 HTML**（不是用 CSS 遮住），查看源码也拿不到
@@ -32,10 +33,10 @@ Markdown 语法，外加本站原有的 LaTeX 支持。
 渲染顺序
 --------
 1. `_split_containers()`  先摘出块级容器 / 叶子指令（可递归：容器内仍是完整 Markdown）
-2. `protect()`            摘出行内代码 → 数学 → 视频 / 文件卡片 → 删除线 → 自动链接
+2. `protect()`            摘出行内代码 → 数学 → 视频 / 文件卡片 → 删除线 → 洛谷题目 → 自动链接
                           （代码与公式内部的 `$`、`~~`、URL 一律原样保留）
 3. `python-markdown`      渲染普通 Markdown（fenced_code / tables / footnotes / attr_list…）
-4. `_LuoguTreeprocessor`  任务列表、表格合并、colgroup、cute-table 包裹
+4. `_LuoguTreeprocessor`  任务列表、表格合并、colgroup、cute-table 包裹、标题锚点
 5. `_LuoguPostprocessor`  代码块行号 / 区间高亮（拆行成 <span class="md-line">）
 6. `sanitize()`           白名单净化（XSS 防护），类名走白名单，只放行任务列表复选框
 7. `_restore()`           回填公式 / 行内代码 / 删除线 / 容器 HTML
@@ -48,7 +49,7 @@ Markdown 语法，外加本站原有的 LaTeX 支持。
 \\uE002{i}\\uE003   行内代码
 \\uE004{i}\\uE005   预渲染容器 HTML（净化后回填，内容已在递归时净化过）
 \\uE006{i}\\uE007   cute-table 指令（交给 treeprocessor 包裹后面的表格）
-\\uE008{i}\\uE009   视频 / 文件卡片（本站扩展）
+\\uE008{i}\\uE009   视频引用 / 文件卡片（本站扩展）
 
 为什么视频 / 文件卡片要单独占一段，而不是跟着容器一起用 \\uE004/\\uE005：
 容器是 `_split_containers` 里**另一个** `_TokenStore` 实例产出的，两边序号都从 0 开始。
@@ -66,6 +67,7 @@ Markdown 语法，外加本站原有的 LaTeX 支持。
 
 import re
 import threading
+from html import unescape as _html_unescape
 from html.parser import HTMLParser
 from xml.etree import ElementTree as ET
 
@@ -329,13 +331,8 @@ def _charge_open(ctx):
     return bool(ctx and ctx.get("charge"))
 
 
-# ---- 本站扩展：~[标题](地址) 视频 / *[文件名](地址) 文件卡片 ----
-_VIDEO_EXT = (".mp4", ".webm", ".ogv", ".ogg", ".mov", ".m4v", ".mkv")
-_BILI_BV = re.compile(r"(?i)bilibili\.com/video/(BV[0-9A-Za-z]{8,12})")
-_BILI_AV = re.compile(r"(?i)bilibili\.com/video/av(\d{1,12})")
-_YT_ID = re.compile(
-    r"(?i)(?:youtube(?:-nocookie)?\.com/(?:watch\?[^#\s]*?\bv=|embed/|shorts/|live/)"
-    r"|youtu\.be/)([A-Za-z0-9_-]{6,20})")
+# ---- 本站扩展：~[标题](地址) 视频引用 / *[文件名](地址) 文件卡片 ----
+# 视频一律只出外链卡片，不再内嵌 <video> / iframe（站内不放第三方播放器）
 _FILE_EXT_RE = re.compile(r"\.([A-Za-z0-9]{1,8})(?:$|[?#])")
 _REL_URL = re.compile(r"^(?:\.{0,2}/)")
 
@@ -376,41 +373,16 @@ def _media_link_card(label, url, kind, tip):
 
 
 def _video_html(label, url, strict=False):
-    """~[标题](地址) -> 播放器 / 外链卡片；地址不合法返回 None（原样留着）。"""
+    """~[标题](地址) -> 外链卡片；地址不合法返回 None（原样留着）。
+
+    站内不内嵌视频（<video> 与 B 站 / YouTube iframe 都不再输出），只给一张
+    点开就走的卡片：既省流量，也不用为第三方播放器放开 CSP。
+    """
     u = _safe_url(url)
     if not u:
         return None
     cap = (label or "").strip() or "视频"
-    if strict:
-        # 评论里不内嵌：外站 iframe 与 <video> 都会自动去拉第三方资源
-        return _media_link_card(cap, u, "视频", "点击观看")
-    low = u.split("?")[0].split("#")[0].lower()
-    if low.endswith(_VIDEO_EXT):
-        return ('<figure class="md-video">'
-                f'<video class="md-video-el" controls preload="metadata" playsinline '
-                f'src="{_esc_attr(u)}"></video>'
-                f'<figcaption class="md-video-cap">{_esc_text(cap)}</figcaption></figure>')
-    src = ""
-    m = _BILI_BV.search(u)
-    if m:
-        src = ("https://player.bilibili.com/player.html?bvid=" + m.group(1) +
-               "&autoplay=0&high_quality=1")
-    if not src:
-        m = _BILI_AV.search(u)
-        if m:
-            src = ("https://player.bilibili.com/player.html?aid=" + m.group(1) +
-                   "&autoplay=0&high_quality=1")
-    if not src:
-        m = _YT_ID.search(u)
-        if m:
-            src = "https://www.youtube-nocookie.com/embed/" + m.group(1)
-    if not src:
-        return _media_link_card(cap, u, "视频", "点击观看")
-    return ('<figure class="md-video md-video-embed">'
-            f'<div class="md-video-frame"><iframe src="{_esc_attr(src)}" loading="lazy" '
-            'allowfullscreen scrolling="no" frameborder="0" '
-            'referrerpolicy="no-referrer"></iframe></div>'
-            f'<figcaption class="md-video-cap">{_esc_text(cap)}</figcaption></figure>')
+    return _media_link_card(cap, u, "视频", "点击观看")
 
 
 def _file_html(label, url):
@@ -690,10 +662,27 @@ _AUTOLINK = re.compile(
     r"(?<![\w/\"'=(<\[`>])(https?://[^\s<>\"'`）】」]+)")
 _AUTOLINK_TAIL = re.compile(r"[.,;:!?、。，；：！？]+$")
 
+# 洛谷题目快捷引用：~luogu+P1001 / ~luogu+CF1999A / ~luogu+AT_abc001_a
+_LUOGU_REF = re.compile(r"(?<![0-9A-Za-z_~])~luogu\+([A-Za-z]{1,4}(?:_[A-Za-z0-9]+)*[0-9][A-Za-z0-9_]*)")
+_LUOGU_CASE = re.compile(r"^([A-Za-z]+)(.*)$")
+
+
+def _luogu_id(raw):
+    """只把题号字母前缀转大写（at_abc001_a → AT_abc001_a），其余原样。"""
+    m = _LUOGU_CASE.match(raw)
+    return m.group(1).upper() + m.group(2) if m else raw.upper()
+
 
 def _apply_inline_extras(text):
-    """删除线 + 裸链接自动识别（此时代码与公式已换成私有代理字符）。"""
+    """删除线 + 洛谷题目链接 + 裸链接自动识别（此时代码与公式已换成私有代理字符）。"""
     text = _STRIKE.sub(lambda m: "<del>" + m.group(1) + "</del>", text)
+
+    def _luogu(m):
+        pid = _luogu_id(m.group(1))
+        return (f'<a class="md-luogu" href="https://www.luogu.com.cn/problem/{pid}"'
+                f' target="_blank" rel="noopener">{pid}</a>')
+
+    text = _LUOGU_REF.sub(_luogu, text)
 
     def _link(m):
         url = m.group(1)
@@ -967,6 +956,24 @@ def _cute_tables(root, cute_map):
             parent.insert(min(idx, len(parent)), div)
 
 
+# ----------------------------------------------------------------------
+# 标题锚点：h1-h6 生成 id + 尾部 # 链接（文章页目录 / #标题 跳转都靠它）
+# ----------------------------------------------------------------------
+_SLUG_STRIP = re.compile(r"[*_`~\[\]()#>!|]+")
+_SLUG_BAD = re.compile(r"[^\w\-]+", re.U)
+_HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+
+
+def _slugify(text):
+    """标题文字 → 锚点 id（保留中英文数字，空白变 -，其余标点丢掉）。"""
+    t = (text or "").strip().lower()
+    t = _SLUG_STRIP.sub("", t)
+    t = re.sub(r"\s+", "-", t)
+    t = _SLUG_BAD.sub("", t)
+    t = re.sub(r"-{2,}", "-", t).strip("-")
+    return t[:60]
+
+
 class _LuoguTreeprocessor(Treeprocessor):
     def __init__(self, md=None, cute_map=None):
         super().__init__(md)
@@ -1089,6 +1096,7 @@ _CLASS_ALLOW = re.compile(
     r"epigraph|has-source|cute-table|cute-table-tuack|cute-table-three|"
     r"invisible)$")
 _FOOTNOTE_ID = re.compile(r"^(?:user-content-)?fn(?:ref)?[-:][\w.-]+$")
+_HEADING_ID = re.compile(r"^h-[\w.-]{1,80}$")
 
 _URL_PROTO = re.compile(r"^(https?:|mailto:|#|/|\.\.?/)", re.I)
 _SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
@@ -1153,8 +1161,9 @@ class _Sanitizer(HTMLParser):
                     bool(_URL_PROTO.match(v)) and len(v) <= 2000)
                 if ok:
                     allowed.append((kl, v))
-            elif kl == "id" and _FOOTNOTE_ID.match(v):
-                # 只放行脚注锚点 id，避免评论者用 id 撞掉站内元素
+            elif kl == "id" and (_FOOTNOTE_ID.match(v)
+                                 or (tag in _HEADING_TAGS and _HEADING_ID.match(v))):
+                # 只放行脚注锚点与渲染器自己生成的标题 id，避免拿 id 撞掉站内元素
                 allowed.append((kl, v))
             elif kl == "open" and tag == "details":
                 allowed.append((kl, ""))
@@ -1331,11 +1340,23 @@ def md_render(content, strict=False, ctx=None):
     :::charge 里的内容有没有对该访客解锁。**默认（None / 少传）一律锁着** ——
     漏传只会让人看不到内容，不会反过来把锁着的内容漏出去。
 
-    入口先把用户输入里的代理字符（\uE000~\uE007）删掉：它们是渲染器的内部占位符，
+    入口先把用户输入里的代理字符（\uE000~\uE009）删掉：它们是渲染器的内部占位符，
     留在正文里就能在属性位置引用 token，由 _restore() 回填时闭合引号 → 属性注入 XSS。
+
+    容器里的内容由递归的 md_render() 渲染（同一线程、同一引擎），所以「是不是顶层」
+    靠 _TLS.depth 判断：标题 id 的去重集合只在最外层清空，否则容器里的标题会和正文撞 id。
     """
     if not content:
         return ""
+    depth = getattr(_TLS, "depth", 0)
+    _TLS.depth = depth + 1
+    try:
+        return _md_render(content, strict=strict, ctx=ctx, top=(depth == 0))
+    finally:
+        _TLS.depth = depth
+
+
+def _md_render(content, strict=False, ctx=None, top=False):
     text = _TOKEN_CHARS.sub("", content.replace("\r\n", "\n").replace("\r", "\n"))
 
     hstore = _TokenStore()
@@ -1352,8 +1373,57 @@ def md_render(content, strict=False, ctx=None):
         if kind in ("html", "media"):
             html_text = html_text.replace(f"<p>{token}</p>", token)
     safe = sanitize(html_text, strict=strict)
-    out = _restore(safe, store)
-    return _restore(out, hstore)
+    out = _restore(_restore(safe, store), hstore)
+    # 容器里的内容由递归的 md_render() 渲染，它自己也是「顶层」——只有最外层
+    # 才补标题锚点，否则容器里的标题会各拿一套编号，整篇出现重复 id。
+    return _heading_anchors(out) if top else out
+
+
+_HEADING_BLOCK = re.compile(r"<h([1-6])\b([^>]*)>(.*?)</h\1>", re.S | re.I)
+_ATTR_ID = re.compile(r'\bid="([^"]+)"')
+_TAG_ONLY = re.compile(r"<[^>]*>")
+_ANCHOR_ONLY = re.compile(r'<a class="md-anchor".*?</a>', re.S)
+
+
+def _heading_anchors(html):
+    """给成品 HTML 里的每个标题补 id 与尾部 # 链接（同一篇内去重：-2 / -3…）。
+
+    放在**最终 HTML 上**做、而不是 treeprocessor 里：容器里的标题是先递归渲染成
+    HTML 再回填的，那时 treeprocessor 早就跑完了；而且按文档顺序编号才不会出现
+    「正文第一个标题反而叫 h-xx-2」。
+    """
+    used = set()
+
+    def fix(m):
+        level, attrs, body = m.group(1), m.group(2), m.group(3)
+        if _ATTR_ID.search(attrs):
+            return m.group(0)
+        slug = _slugify(_html_unescape(_TAG_ONLY.sub("", body)).strip()) or "section"
+        base = "h-" + slug
+        hid, n = base, 2
+        while hid in used:
+            hid = f"{base}-{n}"
+            n += 1
+        used.add(hid)
+        return (f'<h{level}{attrs} id="{hid}">{body}'
+                f'<a class="md-anchor" href="#{hid}" aria-label="本节链接">#</a></h{level}>')
+
+    return _HEADING_BLOCK.sub(fix, html)
+
+
+def outline(html):
+    """从渲染后的 HTML 抽出目录项：[{level, id, text}]（文章页「目录」用）。"""
+    items = []
+    for m in _HEADING_BLOCK.finditer(html or ""):
+        idm = _ATTR_ID.search(m.group(2))
+        if not idm:
+            continue
+        body = _ANCHOR_ONLY.sub("", m.group(3))
+        text = _html_unescape(_TAG_ONLY.sub("", body)).strip()
+        if not text:
+            continue
+        items.append({"level": int(m.group(1)), "id": idm.group(1), "text": text})
+    return items
 
 
 def plain_excerpt(content, limit=150):

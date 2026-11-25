@@ -46,41 +46,8 @@
         <button type="button" class="tab-btn" data-tab="preview">预览</button>
       </div>
 
-      {# 附件工具条：只有站长看得到（编辑页本身也只有站长进得来，这里再显式收一道）。
-         图标一律内联 SVG，不用 emoji。 #}
-      {% if is_owner %}
-      <div class="ed-tools" id="edTools">
-        <button type="button" class="ed-tool" id="edToolUpload" title="上传附件（图片 / 视频 / 文档）">
-          <svg class="ed-tool-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.6v10.2"/><path d="M8.1 7.5 12 3.6l3.9 3.9"/><path d="M4.6 14.6v3a2.4 2.4 0 0 0 2.4 2.4h10a2.4 2.4 0 0 0 2.4-2.4v-3"/></svg>
-          <span>上传</span>
-        </button>
-        <button type="button" class="ed-tool" id="edToolImage" title="插入图片 ![](地址)">
-          <svg class="ed-tool-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3.2" y="4.8" width="17.6" height="14.4" rx="2"/><circle cx="8.7" cy="9.7" r="1.7"/><path d="M4.2 17.4 9 13l3.5 3.3L15.6 13l4.4 4.1"/></svg>
-          <span>图片</span>
-        </button>
-        <button type="button" class="ed-tool" id="edToolVideo" title="插入视频 ~[标题](地址)">
-          <svg class="ed-tool-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3.2" y="4.8" width="17.6" height="14.4" rx="2"/><path d="M10.3 9.2 16 12l-5.7 2.8z" fill="currentColor" stroke="none"/></svg>
-          <span>视频</span>
-        </button>
-        <button type="button" class="ed-tool" id="edToolFile" title="插入文件卡片 *[文件名](地址)">
-          <svg class="ed-tool-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6.4 3.6h7l4.2 4.2v12.6H6.4z"/><path d="M13.3 3.6v4.3h4.3"/></svg>
-          <span>文件</span>
-        </button>
-        <button type="button" class="ed-tool" id="edToolCharge" title="包一层 :::charge 评论解锁">
-          <svg class="ed-tool-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4.8" y="10.3" width="14.4" height="9.3" rx="1.8"/><path d="M8.4 10.3V7.6a3.6 3.6 0 0 1 7.2 0v2.7"/></svg>
-          <span>解锁</span>
-        </button>
-        <span class="ed-tool-sep"></span>
-        <span class="ed-tool-state" id="edToolState"></span>
-      </div>
-      <input type="file" id="edFileInput" hidden multiple
-             accept="image/*,video/*,audio/*,.pdf,.zip,.7z,.rar,.gz,.tar,.txt,.md,.csv,.json,.log,.py,.c,.h,.cpp,.hpp,.java,.pas,.tex,.doc,.docx,.xls,.xlsx,.ppt,.pptx">
-      {% endif %}
-
       <textarea id="edContent" class="ed-content" spellcheck="false"
                 placeholder="正文">{% if post %}{{ post.content_md }}{% endif %}</textarea>
-
-      <div class="ed-uploads" id="edUploads"></div>
 
       <div class="ed-preview md-body" id="edPreview" hidden></div>
 
@@ -131,7 +98,7 @@
         <input type="hidden" id="edIcon" value="{{ post_icon(post) }}">
 
         <h4 class="side-title">置顶量</h4>
-        <input type="number" id="edPin" min="0" max="999" step="1"
+        <input type="number" id="edPin" min="-999" max="999" step="1"
                value="{{ (post.pin if post else 0) or 0 }}">
 
         <h4 class="side-title">发布时间</h4>
@@ -146,6 +113,19 @@
           {% endfor %}
         </div>
       </div>
+
+      {% if is_owner %}
+      <div class="glass side-card">
+        <h4 class="side-title">图片 / 文件</h4>
+        <div class="ed-dropzone" id="edDrop">
+          <button class="btn ghost full-btn" type="button" id="edPick">选择文件</button>
+          <div class="dim small">也可以直接拖进来，或粘贴图片</div>
+        </div>
+        <input type="file" id="edFileInput" hidden multiple
+               accept="image/*,video/*,audio/*,.pdf,.zip,.7z,.rar,.gz,.tar,.txt,.md,.csv,.json,.log,.py,.c,.h,.cpp,.hpp,.java,.pas,.tex,.doc,.docx,.xls,.xlsx,.ppt,.pptx">
+        <div class="ed-uploads" id="edUploads"></div>
+      </div>
+      {% endif %}
 
       <div class="glass side-card">
         <h4 class="side-title">发布</h4>
@@ -163,6 +143,7 @@
 </div>
 
 <script src="/static/js/app.js"></script>
+<script src="/static/js/uploader.js"></script>
 <script src="/static/js/editor.js"></script>
 <div id="toast-box" aria-live="polite"></div>
 </body>

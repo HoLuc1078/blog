@@ -23,6 +23,7 @@ import os
 import random
 import re
 import secrets
+import shutil
 import sqlite3
 import threading
 import time
@@ -90,12 +91,17 @@ COMMENT_RATE = (20, 600)       # 同一 IP：10 分钟最多 20 次提交尝试�
 UNLOCK_RATE = (8, 600)         # 同一 IP：10 分钟最多 8 次口令尝试
 CAPTCHA_RATE = (60, 600)       # 同一 IP：10 分钟最多领 60 张验证码图（PIL 逐像素画图不便宜）
 
-MAX_UPLOAD = 8 * 1024 * 1024              # 单个图片 / 普通附件
-MAX_UPLOAD_MEDIA = 64 * 1024 * 1024       # 单个视频 / 音频
-MAX_UPLOAD_FILES = 8                      # 一次最多几个文件
+# 附件：不再有单文件大小上限。前端按 CHUNK_SIZE 切片，一片一片 POST 上来，
+# 服务端边收边存，最后拼接 —— 只有这样 10GB 的镜像也不会把内存吃爆。
+CHUNK_SIZE = 4 * 1024 * 1024              # 切片大小（init 时告诉前端，前端必须照这个切）
+MAX_CHUNK = 8 * 1024 * 1024               # 单片上限（留出 multipart 包装的余量）
+MAX_NAME_LEN = 120                        # 落盘文件名（不含扩展名）长度上限
+PART_TTL = 3 * 24 * 3600                   # 没拼完的分片保留多久（秒）
+MAX_AVATAR = 8 * 1024 * 1024               # 头像是单张图片，仍旧 8MB
 UPLOAD_ROOT = os.path.join(BASE_DIR, "uploads")   # **刻意放在 static/ 之外**：
                                           # 静态目录里的文件会被 Flask 按扩展名猜 MIME 直接内联，
                                           # 放到外面才能统一走 /u/<路径> 这个受控出口
+UPLOAD_PARTS = os.path.join(UPLOAD_ROOT, ".parts")  # 分片暂存区（不在 uploads 表里）
 
 # 文章标签（编辑页三个选框；首页可勾选"不显示…"并可按标签筛选，全部在前端完成）
 FLAGS = [
@@ -173,6 +179,18 @@ CREATE TABLE IF NOT EXISTS uploads (
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_uploads_created ON uploads(created_at DESC);
+CREATE TABLE IF NOT EXISTS upload_parts (
+    id          TEXT PRIMARY KEY,                -- 一次分片上传的会话 id（24 位 hex）
+    name        TEXT NOT NULL DEFAULT '',        -- 原始文件名（决定落盘名）
+    ext         TEXT NOT NULL DEFAULT '',
+    kind        TEXT NOT NULL DEFAULT '',        -- image / video / audio / file
+    size        INTEGER NOT NULL DEFAULT 0,      -- 文件总字节数
+    total       INTEGER NOT NULL DEFAULT 0,      -- 分片总数
+    received    INTEGER NOT NULL DEFAULT 0,      -- 已收到的分片数
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_upload_parts_updated ON upload_parts(updated_at);
 CREATE TABLE IF NOT EXISTS site_cfg (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
@@ -226,7 +244,7 @@ app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     PERMANENT_SESSION_LIFETIME=timedelta(days=30),
-    MAX_CONTENT_LENGTH=80 * 1024 * 1024,      # 一次可带多个附件（单文件上限见 MAX_UPLOAD*）
+    MAX_CONTENT_LENGTH=16 * 1024 * 1024,      # 只按「单片」算：文件多大都行，单片见 MAX_CHUNK
 )
 
 
@@ -241,8 +259,19 @@ def init_db():
     """建表（幂等）。老库的历史结构升级见 migrate.py。"""
     conn = sqlite3.connect(DB_PATH)
     conn.executescript(SCHEMA)
+    try:                             # 早一版建过 upload_parts 的库补上 kind 列
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(upload_parts)")}
+        if cols and "kind" not in cols:
+            conn.execute("ALTER TABLE upload_parts ADD COLUMN kind TEXT NOT NULL DEFAULT ''")
+    except sqlite3.Error:
+        pass
     conn.commit()
     conn.close()
+    try:
+        os.makedirs(UPLOAD_PARTS, exist_ok=True)
+    except OSError:
+        pass
+    _gc_parts()                     # 清掉几天前没拼完的残片
 
 
 # ----------------------------------------------------------------------
@@ -605,8 +634,8 @@ def avatar_url():
 
 def save_avatar(file_storage):
     """裁剪成方形并缩放后覆盖写 static/avatar.png，返回新头像 URL。"""
-    data = file_storage.read(MAX_UPLOAD + 1)
-    if len(data) > MAX_UPLOAD:
+    data = file_storage.read(MAX_AVATAR + 1)
+    if len(data) > MAX_AVATAR:
         return None, "图片不能超过 8MB"
     if not (data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n"
             or data[:6] in (b"GIF87a", b"GIF89a")
@@ -726,17 +755,12 @@ def inject_globals():
             "SELECT COALESCE(SUM(views),0) v FROM articles WHERE status=?",
             (ST_PUBLISHED,)).fetchone()["v"],
     }
-    recent = [dict(r) for r in db.execute(
-        "SELECT id, title FROM articles WHERE status=? "
-        "ORDER BY pin DESC, created_at DESC, id DESC LIMIT 6", (ST_PUBLISHED,)
-    ).fetchall()]
     unlocked = owner_unlocked()
     return {
         "is_owner": unlocked,
         "owner_set": has_owner_pass(),
         "site": load_cfg(),
         "stats": stats,
-        "recent_posts": recent,
         "all_tags": all_tags(),
         "csrf_token": _csrf_token,
         "theme_css": theme_css,
@@ -1046,6 +1070,8 @@ def article(aid):
     post = dict(row)
     post["created"] = fmt_dt(row["created_at"])
     post["updated"] = fmt_dt(row["updated_at"])
+    # 只有「发布过之后又被改过」才叫修改：存草稿、改草稿都不动 updated_at
+    post["edited"] = row["updated_at"] != row["created_at"]
     post["tags"] = tag_list(row["tags"])
     post["flags"] = flag_list(row["flags"])
     post["draft"] = draft
@@ -1054,6 +1080,7 @@ def article(aid):
         db.commit()
         post["views"] = row["views"] + 1
     body_html = md_math.md_render(row["content_md"], ctx=charge_ctx(aid))
+    outline = md_math.outline(body_html)   # #标题 快速跳转：目录在文章页右侧
     crows = db.execute(
         "SELECT id, parent_id, author_name, content, created_at FROM comments "
         "WHERE article_id=? ORDER BY created_at ASC, id ASC", (aid,)
@@ -1065,7 +1092,7 @@ def article(aid):
     except (TypeError, ValueError):
         cmt_parent = 0
     return render_template(
-        "article.html", post=post, body_html=body_html, comments=comments,
+        "article.html", post=post, body_html=body_html, outline=outline, comments=comments,
         can_edit=owner_unlocked(), cerr=cerr, cmt_parent=cmt_parent,
         cmt_total=sum(1 + len(c["replies"]) for c in comments),
         cmt_name=unquote(request.cookies.get("petal_name", "")),
@@ -1161,12 +1188,15 @@ def write_article():
                      "created_at": data["created_utc"] or ""}
             return render_template("editor.html", error=err, post=draft)
         db = get_db()
+        stamp = now_str()
+        # 新文章的「修改时间」等于创建时间：没改过就没有修改日志
+        created = data["created_utc"] or stamp
         cur = db.execute(
             "INSERT INTO articles(title, summary, content_md, tags, pin, "
             "status, flags, icon, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
             (data["title"], data["summary"][:300], data["content"],
              data["tags"], data["pin"], data["status"], data["flags"], data["icon"],
-             data["created_utc"] or now_str(), now_str()),
+             created, created),
         )
         db.commit()
         if data["as_json"]:
@@ -1200,12 +1230,14 @@ def edit_article(aid):
                          status=data["status"],
                          created_at=data["created_utc"] or row["created_at"])
             return render_template("editor.html", error=err, post=draft)
+        # 只有「发布」才刷新修改时间；存草稿不动它（草稿本来就不该出现在修改日志里）
+        updated = now_str() if data["status"] == ST_PUBLISHED else row["updated_at"]
         db.execute(
             "UPDATE articles SET title=?, summary=?, content_md=?, tags=?, pin=?, "
             "status=?, flags=?, icon=?, created_at=?, updated_at=? WHERE id=?",
             (data["title"], data["summary"][:300], data["content"], data["tags"],
              data["pin"], data["status"], data["flags"], data["icon"],
-             data["created_utc"] or row["created_at"], now_str(), aid),
+             data["created_utc"] or row["created_at"], updated, aid),
         )
         db.commit()
         if data["as_json"]:
@@ -1237,11 +1269,11 @@ def drafts():
     if not owner_unlocked():
         return redirect(url_for("admin_entry", next="/drafts"))
     rows = get_db().execute(
-        "SELECT * FROM articles WHERE status=? ORDER BY updated_at DESC, id DESC",
+        "SELECT * FROM articles WHERE status=? ORDER BY created_at DESC, id DESC",
         (ST_DRAFT,)).fetchall()
     return render_template("drafts.html", drafts=[{
         "id": r["id"], "title": r["title"], "tags": tag_list(r["tags"]),
-        "created": fmt_dt(r["created_at"]), "updated": fmt_dt(r["updated_at"]),
+        "created": fmt_dt(r["created_at"]),
         "flags": flag_list(r["flags"]), "icon": r["icon"],
     } for r in rows])
 
@@ -1258,6 +1290,63 @@ def delete_article(aid):
     db.execute("DELETE FROM articles WHERE id=?", (aid,))
     db.commit()
     return redirect(url_for("index"))
+
+
+# ----------------------------------------------------------------------
+# 后台管理页 /manage（仅站长）：置顶量 / 创建时间 / 修改时间 / 状态，一键进编辑页
+# ----------------------------------------------------------------------
+@app.route("/manage")
+def manage_page():
+    """所有文章（含草稿）的一行式管理表：改完点保存即生效。
+
+    这里改的 created_at / updated_at 是「手写进库」的，编辑器发布时 updated_at
+    仍会被覆盖成当前时间 —— 只有这个页面写进去的修改时间能留下来（需求如此）。
+    """
+    if not owner_unlocked():
+        return redirect(url_for("admin_entry", next="/manage"))
+    rows = get_db().execute(
+        "SELECT a.*, (SELECT COUNT(*) FROM comments c WHERE c.article_id=a.id) cmt "
+        "FROM articles a ORDER BY a.pin DESC, a.created_at DESC, a.id DESC").fetchall()
+    posts = [{
+        "id": r["id"], "title": r["title"], "status": r["status"],
+        "draft": r["status"] != ST_PUBLISHED, "pin": r["pin"],
+        "created": fmt_dt(r["created_at"]), "updated": fmt_dt(r["updated_at"]),
+        "created_raw": r["created_at"], "updated_raw": r["updated_at"],
+        "views": r["views"], "cmt": r["cmt"], "tags": tag_list(r["tags"]),
+        "edited": r["updated_at"] != r["created_at"], "icon": r["icon"],
+    } for r in rows]
+    return render_template("manage.html", posts=posts, total=len(posts))
+
+
+@app.route("/api/manage/<int:aid>", methods=["POST"])
+def api_manage_article(aid):
+    """保存一条文章的置顶量 / 创建时间 / 修改时间 / 状态（仅站长）。"""
+    gate = _required_owner()
+    if gate:
+        return gate
+    db = get_db()
+    row = db.execute("SELECT * FROM articles WHERE id=?", (aid,)).fetchone()
+    if not row:
+        return jsonify(error="文章不存在"), 404
+    data = request.get_json(silent=True) or {}
+    created = parse_created(data.get("created"))
+    updated = parse_created(data.get("updated"))
+    if created is False:
+        return jsonify(error="创建时间格式不正确"), 400
+    if updated is False:
+        return jsonify(error="修改时间格式不正确"), 400
+    created = created or row["created_at"]
+    updated = updated or row["updated_at"]
+    if created > updated:
+        updated = created            # 修改不可能早于创建，别让手滑把自己绕进去
+    status = ST_DRAFT if str(data.get("status") or "").lower() == ST_DRAFT else ST_PUBLISHED
+    pin = _to_pin(data.get("pin"))
+    db.execute("UPDATE articles SET pin=?, status=?, created_at=?, updated_at=? "
+               "WHERE id=?", (pin, status, created, updated, aid))
+    db.commit()
+    return jsonify(ok=True, id=aid, pin=pin, status=status,
+                   created=fmt_dt(created), updated=fmt_dt(updated),
+                   edited=updated != created)
 
 
 # ----------------------------------------------------------------------
@@ -1525,8 +1614,15 @@ UPLOAD_KINDS = {
     "pas": ("file", "text/plain"),
     "tex": ("file", "text/plain"),
 }
-# 存盘名固定是 <16 位十六进制>.<扩展名>，路径形态死板到不可能穿越
-_UPLOAD_REL_RE = re.compile(r"^\d{4}/\d{2}/[0-9a-f]{16}\.[a-z0-9]{1,5}$")
+# 存盘路径 = 年/月/原文件名：文件名可以带中文和空格（不再用随机名），
+# 但段内不许出现 / \ 与控制字符，也不许出现 ..，路径穿越从形态上就被堵死。
+_UPLOAD_REL_RE = re.compile(r"^\d{4}/\d{2}/[^/\\\x00-\x1f\x7f]{1,180}$")
+_UPLOAD_UID_RE = re.compile(r"^[0-9a-f]{24}$")
+# 落盘前要剔除的字符：Windows 不允许的 + 控制字符
+_NAME_BAD = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]+')
+_WIN_RESERVED = {"con", "prn", "aux", "nul",
+                 *(f"com{i}" for i in range(1, 10)),
+                 *(f"lpt{i}" for i in range(1, 10))}
 # 扩展名别名：同一个真实类型可能有多个后缀
 _MAGIC_ALIAS = {"jpeg": "jpg", "m4v": "mp4", "mov": "mp4", "ogv": "ogg",
                 "m4a": "mp4", "docx": "zip", "xlsx": "zip", "pptx": "zip",
@@ -1581,6 +1677,85 @@ def _upload_ext(filename):
     return ext if re.fullmatch(r"[a-z0-9]{1,5}", ext) else ""
 
 
+def _safe_stem(name):
+    """原始文件名 -> 能落盘的 stem（不含扩展名）。
+
+    不再用随机名：磁盘上就是「洛谷题解.md」这个样子，下载下来也对得上。
+    """
+    base = (name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    if "." in base:
+        base = base.rsplit(".", 1)[0]
+    base = _NAME_BAD.sub("", base)
+    base = re.sub(r"\s+", " ", base).strip(" .")
+    base = base[:MAX_NAME_LEN].strip(" .")
+    if not base:
+        base = "文件"
+    if base.split(".")[0].strip().lower() in _WIN_RESERVED:
+        base = "_" + base
+    return base
+
+
+def _unique_name(target_dir, stem, ext):
+    """同名不覆盖：abc.png / abc (2).png / abc (3).png …"""
+    tail = "." + ext if ext else ""
+    for i in range(1, 1000):
+        fname = stem + tail if i == 1 else "%s (%d)%s" % (stem, i, tail)
+        if not os.path.exists(os.path.join(target_dir, fname)):
+            return fname
+    return "%s-%s%s" % (stem, secrets.token_hex(4), tail)
+
+
+def _part_dir(uid):
+    return os.path.join(UPLOAD_PARTS, uid)
+
+
+def _part_files(uid):
+    """已经收到的分片下标（升序）——以磁盘为准，断点续传才靠得住。"""
+    out = []
+    try:
+        for fn in os.listdir(_part_dir(uid)):
+            if fn.endswith(".part") and fn[:-5].isdigit():
+                out.append(int(fn[:-5]))
+    except OSError:
+        pass
+    return sorted(out)
+
+
+def _drop_session(uid):
+    shutil.rmtree(_part_dir(uid), ignore_errors=True)
+    try:
+        db = get_db()
+        db.execute("DELETE FROM upload_parts WHERE id=?", (uid,))
+        db.commit()
+    except sqlite3.Error:
+        pass
+
+
+def _gc_parts():
+    """清掉几天前没拼完的残片（启动时跑一次，不占着磁盘不放）。"""
+    cutoff = time.time() - PART_TTL
+    try:
+        names = os.listdir(UPLOAD_PARTS)
+    except OSError:
+        return
+    for name in names:
+        d = os.path.join(UPLOAD_PARTS, name)
+        try:
+            if os.path.isdir(d) and os.path.getmtime(d) < cutoff:
+                shutil.rmtree(d, ignore_errors=True)
+        except OSError:
+            pass
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        old = (datetime.now(timezone.utc) - timedelta(seconds=PART_TTL)
+               ).strftime("%Y-%m-%d %H:%M:%S")
+        conn.execute("DELETE FROM upload_parts WHERE updated_at < ?", (old,))
+        conn.commit()
+        conn.close()
+    except sqlite3.Error:
+        pass
+
+
 def _upload_basename(filename, keep_ext):
     """展示名：去掉路径分隔符与控制字符，限量 120 字。"""
     name = (filename or "").replace("\\", "/").rsplit("/", 1)[-1]
@@ -1590,70 +1765,185 @@ def _upload_basename(filename, keep_ext):
     return name or "文件"
 
 
-def api_upload():
-    """/api/upload —— 仅站长。一次可传多个，逐个落盘并给出 Markdown / 直链。"""
+# ----------------------------------------------------------------------
+# 分片上传：init -> chunk * N -> complete
+#
+# 没有「文件大小上限」这件事，唯一的原因是它真的不需要：一片 4MB，服务端收一片存一片，
+# 内存占用与文件大小无关。断点续传 = 前端把 uid 和已传分片存 localStorage，下次 init
+# 带上 uid，服务端把磁盘上已经有的分片号回给前端，只补缺的那些。
+# ----------------------------------------------------------------------
+@app.route("/api/upload/init", methods=["POST"])
+def api_upload_init():
+    """开一个上传会话（同 uid 同文件同大小 = 续传）。"""
     gate = _required_owner()
     if gate:
         return gate
-    files = [f for f in request.files.getlist("file") if f and f.filename]
-    if not files:
-        return jsonify(error="没有收到文件"), 400
-    if len(files) > MAX_UPLOAD_FILES:
-        return jsonify(error="一次最多上传 %d 个文件" % MAX_UPLOAD_FILES), 400
+    data = request.get_json(silent=True) or {}
+    raw_name = (data.get("name") or "").strip()
+    name = _upload_basename(raw_name, True)
+    ext = _upload_ext(raw_name)
+    kind = UPLOAD_KINDS.get(ext, ("", ""))[0]
+    if not kind:
+        return jsonify(error="「%s」的类型不支持上传" % name), 400
+    try:
+        size = int(data.get("size"))
+    except (TypeError, ValueError):
+        return jsonify(error="文件大小不对"), 400
+    if size <= 0:
+        return jsonify(error="「%s」是空文件" % name), 400
+    total = max(1, (size + CHUNK_SIZE - 1) // CHUNK_SIZE)
+    uid = (data.get("uid") or "").strip().lower()
+    keep = bool(_UPLOAD_UID_RE.match(uid))
+    if keep:
+        row = get_db().execute("SELECT * FROM upload_parts WHERE id=?", (uid,)).fetchone()
+        # 换了文件 / 换了大小就不能接着拼，否则拼出来的是两个文件的和
+        if not row or row["size"] != size or row["name"] != name or row["total"] != total:
+            keep = False
+    if not keep:
+        uid = secrets.token_hex(12)
+    try:
+        os.makedirs(_part_dir(uid), exist_ok=True)
+    except OSError:
+        return jsonify(error="服务器无法创建上传目录"), 500
+    got = _part_files(uid)
+    db = get_db()
+    db.execute(
+        "INSERT INTO upload_parts(id, name, ext, kind, size, total, received, created_at, updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+        "kind=excluded.kind, received=excluded.received, updated_at=excluded.updated_at",
+        (uid, name, ext, kind, size, total, len(got), now_str(), now_str()))
+    db.commit()
+    return jsonify(ok=True, uid=uid, chunk_size=CHUNK_SIZE, total=total, size=size,
+                   received=got, name=name, kind=kind)
+
+
+@app.route("/api/upload/chunk", methods=["POST"])
+def api_upload_chunk():
+    """收一片：原样字节流 POST，?uid=…&index=…（从 0 开始）。"""
+    gate = _required_owner()
+    if gate:
+        return gate
+    uid = (request.args.get("uid") or "").strip().lower()
+    row = None
+    if _UPLOAD_UID_RE.match(uid):
+        row = get_db().execute("SELECT * FROM upload_parts WHERE id=?", (uid,)).fetchone()
+    if not row:
+        return jsonify(error="上传会话不存在或已过期"), 400
+    try:
+        index = int(request.args.get("index"))
+    except (TypeError, ValueError):
+        return jsonify(error="分片序号不对"), 400
+    total, size = row["total"], row["size"]
+    if index < 0 or index >= total:
+        return jsonify(error="分片序号越界"), 400
+    data = request.get_data(cache=False)
+    if len(data) > MAX_CHUNK:
+        return jsonify(error="分片过大"), 400
+    want = size - CHUNK_SIZE * (total - 1) if index == total - 1 else CHUNK_SIZE
+    if len(data) != want:
+        return jsonify(error="分片 %d 应为 %d 字节，实际 %d" % (index + 1, want, len(data))), 400
+    path = os.path.join(_part_dir(uid), "%d.part" % index)
+    try:
+        os.makedirs(_part_dir(uid), exist_ok=True)
+        with open(path + ".tmp", "wb") as fh:
+            fh.write(data)
+        os.replace(path + ".tmp", path)
+    except OSError:
+        return jsonify(error="服务器写入失败"), 500
+    got = _part_files(uid)
+    db = get_db()
+    db.execute("UPDATE upload_parts SET received=?, updated_at=? WHERE id=?",
+               (len(got), now_str(), uid))
+    db.commit()
+    return jsonify(ok=True, index=index, received=got, total=total)
+
+
+@app.route("/api/upload/complete", methods=["POST"])
+def api_upload_complete():
+    """拼成正式文件，回一条上传记录（含 Markdown / 直链）。"""
+    gate = _required_owner()
+    if gate:
+        return gate
+    uid = (str((request.get_json(silent=True) or {}).get("uid") or "")).strip().lower()
+    row = None
+    if _UPLOAD_UID_RE.match(uid):
+        row = get_db().execute("SELECT * FROM upload_parts WHERE id=?", (uid,)).fetchone()
+    if not row:
+        return jsonify(error="上传会话不存在或已过期"), 400
+    total, size, ext, kind = row["total"], row["size"], row["ext"], row["kind"]
+    got = set(_part_files(uid))
+    missing = [i for i in range(total) if i not in got]
+    if missing:
+        return jsonify(error="还有 %d 片没传完" % len(missing),
+                       missing=missing[:200], total=total), 400
     rel_dir = datetime.now(BJ_TZ).strftime("%Y/%m")
     target_dir = os.path.join(UPLOAD_ROOT, *rel_dir.split("/"))
-    out = []
-    for f in files:
-        ext = _upload_ext(f.filename)
-        kind, mime = UPLOAD_KINDS.get(ext, ("", ""))
-        if not kind:
-            return jsonify(error="「%s」的类型不支持上传" % _upload_basename(f.filename, True)), 400
-        limit = MAX_UPLOAD_MEDIA if kind in ("video", "audio") else MAX_UPLOAD
-        data = f.read(limit + 1)
-        if len(data) > limit:
-            return jsonify(error="「%s」超过 %dMB" % (_upload_basename(f.filename, True),
-                                                     limit // 1024 // 1024)), 400
-        if not data:
-            return jsonify(error="「%s」是空文件" % _upload_basename(f.filename, True)), 400
-        if kind != "file":        # 会内联回浏览器的几类：内容必须和扩展名对得上
-            real = _magic_type(data[:64])
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+    except OSError:
+        return jsonify(error="服务器无法创建上传目录"), 500
+    fname = _unique_name(target_dir, _safe_stem(row["name"]), ext)
+    full = os.path.join(target_dir, fname)
+    tmp = full + ".part"
+    head = b""
+    try:
+        with open(tmp, "wb") as out:
+            for i in range(total):
+                with open(os.path.join(_part_dir(uid), "%d.part" % i), "rb") as fh:
+                    if i == 0:
+                        head = fh.read(64)
+                        fh.seek(0)
+                    shutil.copyfileobj(fh, out, 1024 * 1024)
+        written = os.path.getsize(tmp)
+        if written != size:
+            os.remove(tmp)
+            return jsonify(error="拼接后大小不符（%d ≠ %d），请重新上传" % (written, size)), 400
+        if kind != "file":       # 会内联回浏览器的几类：内容必须和扩展名对得上
+            real = _magic_type(head)
             if not real or _MAGIC_ALIAS.get(ext, ext) != real:
-                return jsonify(error="「%s」的内容与扩展名不符" %
-                                      _upload_basename(f.filename, True)), 400
-        try:
-            os.makedirs(target_dir, exist_ok=True)
-        except OSError:
-            return jsonify(error="服务器无法创建上传目录"), 500
-        fname = secrets.token_hex(8) + "." + ext
-        with open(os.path.join(target_dir, fname), "wb") as fh:
-            fh.write(data)
-        rel = "%s/%s" % (rel_dir, fname)
-        name = _upload_basename(f.filename, True)
-        uid = 0
-        try:                       # 落盘成功即可用；入库失败不该让整次上传失败
-            cur = get_db().execute(
-                "INSERT INTO uploads(rel, name, ext, kind, size, created_at) "
-                "VALUES(?,?,?,?,?,?)", (rel, name, ext, kind, len(data), now_str()))
-            get_db().commit()
-            uid = cur.lastrowid
-        except sqlite3.Error:
-            uid = 0
-        out.append(_upload_entry(rel, name, ext, kind, len(data), uid))
-    return jsonify(ok=True, files=out)
+                os.remove(tmp)
+                return jsonify(error="「%s」的内容与扩展名不符" % row["name"]), 400
+        os.replace(tmp, full)    # 原子改名：断电也不会留下半个正式文件
+    except OSError:
+        return jsonify(error="服务器写入失败"), 500
+    rel = "%s/%s" % (rel_dir, fname)
+    rowid = 0
+    try:                         # 落盘成功即可用；入库失败不该让整次上传失败
+        cur = get_db().execute(
+            "INSERT INTO uploads(rel, name, ext, kind, size, created_at) "
+            "VALUES(?,?,?,?,?,?)",
+            (rel, row["name"], ext, kind, size, now_str()))
+        get_db().commit()
+        rowid = cur.lastrowid
+    except sqlite3.Error:
+        rowid = 0
+    _drop_session(uid)
+    return jsonify(ok=True, file=_upload_entry(rel, row["name"], ext, kind, size, rowid))
+
+
+@app.route("/api/upload/abort", methods=["POST"])
+def api_upload_abort():
+    """放弃这次上传，把分片清掉。"""
+    gate = _required_owner()
+    if gate:
+        return gate
+    uid = (str((request.get_json(silent=True) or {}).get("uid") or "")).strip().lower()
+    if _UPLOAD_UID_RE.match(uid):
+        _drop_session(uid)
+    return jsonify(ok=True)
 
 
 def _upload_markdown(kind, label, url):
     """按类型给出对应的嵌入写法（和 md_math 认的三条指令一致）。"""
     if kind == "image":
         return "![%s](%s)" % (label, url)
-    if kind in ("video", "audio"):
-        return "~[%s](%s)" % (label, url)
+    # 视频 / 音频不再内嵌播放器，统一走 *[]() 文件卡片（需求：取消视频嵌入）
     return "*[%s](%s)" % (label, url)
 
 
 def _upload_entry(rel, name, ext, kind, size, uid=0, created=None):
     """给前端 / 模板用的一条上传记录。"""
-    url = "/u/" + rel
+    url = "/u/" + quote(rel, safe="/")
     label = name.rsplit(".", 1)[0] if (kind != "file" and "." in name) else name
     try:
         base = request.url_root.rstrip("/")
@@ -1666,9 +1956,6 @@ def _upload_entry(rel, name, ext, kind, size, uid=0, created=None):
         "created": fmt_dt(created) if created else "",
         "is_image": kind == "image",
     }
-
-
-app.add_url_rule("/api/upload", "api_upload", api_upload, methods=["POST"])
 
 
 @app.route("/u/<path:rel>")
@@ -1687,7 +1974,9 @@ def upload_file(rel):
     except Exception:
         abort(404)
     resp.headers["X-Content-Type-Options"] = "nosniff"
-    resp.headers["Content-Disposition"] = "inline" if kind != "file" else "attachment"
+    resp.headers["Content-Disposition"] = (
+        "inline" if kind != "file" else "attachment; filename*=UTF-8''" + quote(rel.rsplit("/", 1)[-1]))
+    resp.headers["Accept-Ranges"] = "bytes"     # 断点续传 / 拖进度条都靠它
     resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     return resp
 
@@ -1708,7 +1997,8 @@ def _sync_uploads():
     db = get_db()
     known = {r["rel"] for r in db.execute("SELECT rel FROM uploads")}
     added = 0
-    for dirpath, _dirs, filenames in os.walk(UPLOAD_ROOT):
+    for dirpath, dirs, filenames in os.walk(UPLOAD_ROOT):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]   # 跳过 .parts 分片暂存区
         for fn in filenames:
             full = os.path.join(dirpath, fn)
             rel = os.path.relpath(full, UPLOAD_ROOT).replace(os.sep, "/")
@@ -1853,9 +2143,8 @@ CSP = (
     "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
     "img-src 'self' data: https: http:; "   # 正文里的站外图片要能直接显示；
                                              # 评论走严格净化，站外图是点击后才加载
-    "media-src 'self' https: http: blob:; "   # ~[标题](视频直链) 的 <video>
-    "frame-src https://player.bilibili.com https://www.youtube.com "
-    "https://www.youtube-nocookie.com; "      # ~[标题](B站/YouTube) 的内嵌播放器
+    "media-src 'self'; "                     # 站内不内嵌视频了，媒体只从本站出
+    "frame-src 'none'; "                     # ~[]() 只给外链卡片，不再有 iframe
     "font-src 'self' data: https://cdn.jsdelivr.net; "
     "connect-src 'self'; "
     "object-src 'none'; base-uri 'none'; form-action 'self'; "

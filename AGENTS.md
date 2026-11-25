@@ -51,8 +51,9 @@ set DEBUG=1 && python app.py                 # cmd
 app.py               Flask 后端：全部路由 + 配置 + 图标 + 验证码 + 限流 + 安全头。
                      它是全站唯一的路由入口，改动前先读文末的模块结构注释。
 md_math.py           Markdown + LaTeX 渲染管线：洛谷语法（折叠框 / 三线表 / 代码行号 /
-                     题记 / cute-table / anti-ai 水印…）+ 本站扩展语法（~[]() 视频、
-                     *[]() 文件卡片、:::charge 评论解锁）+ KaTeX 公式 + HTML 白名单净化。
+                     题记 / cute-table / anti-ai 水印…）+ 本站扩展语法（~luogu+题号 题目链接、
+                     ~[]() 外链卡片、*[]() 文件卡片、:::charge 评论解锁）+ KaTeX 公式 +
+                     标题锚点 / 目录（_heading_anchors() / outline()）+ HTML 白名单净化。
                      渲染顺序、私有代理字符表、以及「新语法必须另占一段代理字符」的
                      原因都写在文件头 docstring 里 —— 动这块前**务必先读**。
 theme.py             从 static/bg.jpg 逐像素 HSV 取主色相族，生成一整套 CSS 变量
@@ -69,7 +70,8 @@ On_server/           服务器上那份数据库及其备份（**不进版本库
 
 templates/           Jinja2 模板（服务端渲染；除 editor.html 外都 extends base.html）
   base.html          全站骨架：<head>、主题预设脚本、图标 sprite、花瓣 canvas、顶栏
-                     （主题三档切换 + 草稿箱 / 写文章）、toast 容器、公共脚本引入。
+                     （主题三档切换 + 管理 / 上传 / 草稿箱 / 写文章）、toast 容器、公共脚本引入。
+                     站点 / 作者栏的「最近文章」列表已删（需求如此，别再塞回来）。
   icons.html         内联 sprite：**只剩 5 个界面图标**（icon-sun / eye / moon / pen / close），
                      每个页面都 include，所以这些图标可以直接 <use href="#名字">。
                      文章标题用的那 27 个已经搬到 static/icons-local.svg（见下）。
@@ -78,8 +80,11 @@ templates/           Jinja2 模板（服务端渲染；除 editor.html 外都 ex
   article.html       文章页：标题 / 图标 / 元信息 / 正文（md 渲染）/ 评论区（多级回复、
                      验证码、站长删除按钮）/ 站长编辑入口。
   editor.html        发文 / 改文页（洛谷风格全屏编辑器，独立页面不继承 base）：
-                     左右双栏 + 右侧文章设置（摘要、标签、置顶量、发布时间、过滤标记、
-                     图标搜索、存草稿）。逻辑在 static/js/editor.js。
+                     **没有顶部工具条**，左右双栏 + 右侧文章设置（摘要、标签、置顶量、
+                     发布时间、过滤标记、图标搜索、「图片 / 文件」上传卡、存草稿）。
+                     逻辑在 static/js/editor.js，分片上传在 static/js/uploader.js。
+  manage.html        后台管理页 /manage（仅站长）：每篇文章一行，可直接改置顶量 /
+                     创建时间 / 修改时间 / 状态，或跳去编辑。逻辑在 static/js/manage.js。
   drafts.html        草稿箱：仅站长可见，列出草稿并可继续编辑 / 发布 / 删除。
   uploads.html       上传页 /files：拖拽 / 选择 / 粘贴上传 + 已上传列表（缩略图、筛选、
                      分页、复制 Markdown / 直链、删除）。逻辑在 static/js/uploads.js。
@@ -98,9 +103,12 @@ static/
   js/index.js        首页列表：过滤 / 标签筛选 / 翻页 / 每页篇数（**全部在前端做，零请求**）；
                      选择存 localStorage；多选标签时按命中标签数降序、再按置顶量降序重排。
   js/editor.js       编辑器逻辑：编辑-预览切换、快捷插入 Markdown 与 LaTeX、附件上传
-                     （工具条按钮 + 粘贴 / 拖入自动上传）、摘要、标签编辑、图标搜索与随机、
-                     置顶量、发布时间、过滤标记、本地草稿、提交前校验。
-  js/uploads.js      上传页 /files 的逻辑：上传、结果卡片、复制、往列表里插新卡片。
+                     （右侧拖放区 / 选文件 / 粘贴 / 拖入编辑区自动插入）、摘要、标签编辑、
+                     图标搜索与随机、置顶量、发布时间、过滤标记、本地草稿、提交前校验。
+  js/uploader.js     分片上传内核（两处共用）：petalUpload(file,{onProgress}) 切 4MB 片、
+                     逐片重试、进度回调、localStorage 记 uid 以便断点续传；postJSON 也在里面。
+  js/uploads.js      上传页 /files 的逻辑：上传（走 uploader.js）、结果卡片、复制、插新卡片。
+  js/manage.js       后台管理页 /manage 的逻辑：搜索 / 只看草稿过滤、逐行保存（置顶 / 时间 / 状态）。
   icons.svg          iconfont sprite：380 个 ic-* 图标（约 800KB）。编辑器图标选择器直接
                      <use href="/static/icons.svg#ic-x">；文章页只内联用到的那几个 <symbol>。
   icons-local.svg   站内那 27 个图标（24 水果 + 樱花 / 彩虹 / 四叶草，约 33KB）。
@@ -114,9 +122,11 @@ static/
   note.svg           草稿箱空状态插画（note-dark.svg 暗色蓝色版）。
                      三张 -dark 版由 CSS 的 .theme-light-only / .theme-dark-only 按 data-theme 切换。
 
-uploads/             站长上传的附件（YYYY/MM/<16 位随机名>.<ext>，**不进版本库**）。
+uploads/             站长上传的附件（YYYY/MM/<原文件名>.<ext>，**不进版本库**）：**不再用随机名**，
+                     同名自动加 (2)、(3)…；原文件名会清洗路径分隔符 / 控制字符 / Windows 保留名。
+                     分片暂存在 uploads/.parts/<uid>/（启动与 init 时清过期目录）。
                      **刻意放在 static/ 之外**：静态目录会被 Flask 按扩展名猜 MIME 直接内联，
-                     放外面才能统一走 /u/<路径> 这个受控出口（普通附件强制下载）。
+                     放外面才能统一走 /u/<路径> 这个受控出口（普通附件强制下载，支持 Range）。
 ```
 
 ## 4. 数据模型（`app.py` 里的 `SCHEMA`，启动时幂等建表）
@@ -129,6 +139,9 @@ uploads/             站长上传的附件（YYYY/MM/<16 位随机名>.<ext>，*
 - **uploads**：`id` / `rel`（相对 `uploads/` 的路径，唯一）/ `name`（原始文件名）/ `ext` /
   `kind`（image / video / audio / file）/ `size` / `created_at`。`/files` 页面靠它列出历史附件；
   老库启动时 `SCHEMA` 会自动补这张表，目录里已有的文件由 `_sync_uploads()` 补录。
+- **upload_parts**：`id` / `name` / `ext` / `size` / `total` / `received` / `created_at` / `updated_at`。
+  分片上传的会话表：`id` 就是前端拿到的 uid（24 位 hex），`received` 是逗号分隔的已收片号；
+  分片本体在 `uploads/.parts/<uid>/<片号>.part`，超过 `PART_TTL`（3 天）的会话由 `_gc_parts()` 清掉。
 - **无新表**：`:::charge` 的解锁状态不落库，走签名 cookie `petal_unlock`（见第 5 节第 13 条）。
 - **site_cfg**：键值表。站点标题 / 副标题 / 页脚 / 昵称 / 简介 / 联系方式 JSON（`author_contacts`）/ 友链 JSON（`author_links`）/
   `contacts_split`（旧 author_links 拆到联系方式的一次性标记）/ `owner_pass_hash`（站长口令哈希）。
@@ -138,6 +151,11 @@ uploads/             站长上传的附件（YYYY/MM/<16 位随机名>.<ext>，*
 
 1. **时间统一存 UTC**，格式 `YYYY-MM-DD HH:MM:SS`；展示时用 `fmt_dt()` 转东八区，
    反向用 `parse_created()` / 模板全局 `input_dt()`。别在别处自己拼时间字符串。
+   **创建 / 修改时间的语义**（需求如此，别改回去）：新建文章时 `created_at = updated_at = 现在`；
+   存草稿不动 `updated_at`；在编辑页点「发布」才把 `updated_at` 刷成现在（= 修改时间）；
+   文章页只在 `updated_at != created_at` 时显示「修改于 …」（`post["edited"]`）。
+   **只有 `/manage` 手动改的时间能直接写进库**（`POST /api/manage/<id>` 收 `created` / `updated`），
+   其余任何路径都别接受用户自报的修改时间。
 2. **首页筛选 / 标签 / 翻页 / 每页篇数全在前端**（`static/js/index.js`）：服务端 `index()`
    一次把全部已发布文章给模板，之后不发任何请求。要加筛选维度就得同时改
    `index.html`（卡片上的 `data-*` 属性）和 `index.js`（`matches()` 等）。
@@ -169,6 +187,8 @@ uploads/             站长上传的附件（YYYY/MM/<16 位随机名>.<ext>，*
     **每请求一个 nonce** 放行（`_csp_nonce()`；模板里写 `nonce="{{ csp_nonce() }}"`）——
     **新加内联 `<script>` 忘了写 nonce 会被浏览器静默拦掉**。站外资源一律带 `integrity`
     （SRI）+ `crossorigin="anonymous"`，见 `base.html` / `editor.html` 的 KaTeX。
+    `frame-src 'none'`、`media-src 'self'`：站内已不再内嵌 B 站 / YouTube / `<video>`，
+    别再为嵌入播放器放开这两条。
     `style-src` 仍保留 `'unsafe-inline'`（模板里大量 `style="…"` 属性 + `theme_css()` 的
     `<style>` 块，nonce 管不到属性）。新增外部资源必须同步改 CSP，否则会被浏览器拦掉。
 11. **没有构建步骤**：改 JS/CSS 就是改文件，浏览器强刷即生效（静态文件走 Flask 默认缓存策略）。
@@ -208,7 +228,10 @@ uploads/             站长上传的附件（YYYY/MM/<16 位随机名>.<ext>，*
 | 改站点文案 / 昵称 / 链接的默认值 | `app.py` 的 `load_cfg()` 与 `templates/author_col.html` |
 | 加 / 改扩展语法（视频、文件卡片、`:::charge` 之类） | `md_math.py`：行内指令加在 `_substitute_media` 那一套里，容器加在 `_render_container`；**新占一段私有代理字符**（第 5 节第 15 条），并同步 README 的语法清单 |
 | 改图片缩放 / 灯箱 | `static/css/style.css` 的 `.md-body img` 与 `.img-zoom*` + `static/js/app.js` 的 `bindImageZoom()` |
-| 改上传的类型 / 大小限制 | `app.py` 的 `UPLOAD_KINDS` / `MAX_UPLOAD*` / `_magic_type()`；前端在 `static/js/editor.js`（编辑页）与 `static/js/uploads.js`（/files） |
+| 改上传的类型限制 | `app.py` 的 `UPLOAD_KINDS` / `_magic_type()`（**没有大小上限**，别再加 MAX_UPLOAD*）；前端在 `static/js/uploader.js`（分片、进度、续传） |
+| 改分片上传协议 | `app.py` 的 `/api/upload/init|chunk|complete|abort` + `CHUNK_SIZE` / `MAX_CHUNK` / `upload_parts` 表；前端 `static/js/uploader.js` |
+| 改时间语义 / 后台批量改文章 | `app.py` 的 `write_article()` / `edit_article()` / `api_manage_article()` + `templates/manage.html` / `static/js/manage.js` |
+| 改标题锚点 / 目录 | `md_math.py` 的 `_slugify()` / `_heading_anchors()` / `outline()`（锚点 id 形如 `h-标题`，净化白名单 `_HEADING_ID`）+ `templates/article.html` 的 `.art-toc` |
 | 改上传页 /files | `templates/uploads.html` + `static/js/uploads.js` + `app.py` 的 `uploads_page()` / `delete_upload()` / `_sync_uploads()`；`uploads` 表在 `SCHEMA` 里 |
 | 改 `:::charge` 的解锁规则 | `app.py` 的 `charge_unlocked()` / `_grant_charge()` + `md_math.md_render(ctx=…)` 的 `ctx` |
 
@@ -221,12 +244,16 @@ uploads/             站长上传的附件（YYYY/MM/<16 位随机名>.<ext>，*
 - [ ] 首页：文章列表、过滤三连（**「不显示不安全」默认勾选**）、标签 chips、翻页、**每页篇数手输**（输 1 / 6 / 200 / 999 / 清空 / 非数字）都正常。
 - [ ] 未解锁时访问 `/write`、`/drafts`，游客访问草稿链接 → 行为分别是跳 `/admin`、404。
 - [ ] 发文 / 改文 / 存草稿 / 发布草稿 / 删除；评论 + 回复 + 删除 + 验证码。
-- [ ] 扩展语法：`~[标题](B站/YouTube/mp4 直链)` 三种都出得来，`*[文件名](地址)` 点得动。
+- [ ] 扩展语法：`~luogu+P1001` 出题目链接；`~[标题](任意地址)` 只出外链卡片（**不再内嵌视频 / iframe**）；`*[文件名](地址)` 点得动。
+- [ ] 标题 `#` 锚点：正文里每个标题都有 hover 才显示的 `#`，点了 URL 带上 `#h-…`；两篇以上标题的文章页顶部有目录。
+- [ ] 时间：新建文章显示「创建于」，文章页**没有**「修改于」；去编辑页改完点发布，才出现「修改于」。
+- [ ] `/manage`（仅站长可见）：改置顶量 / 创建时间 / 修改时间 / 状态并保存，刷新后仍在；把修改时间改早于创建时间会被顶成创建时间。
+- [ ] 上传大文件（>8MB）不报错、有进度条；中途关掉浏览器重传同一个文件会从断点续；文件名保持原名，同名自动加 (2)。
 - [ ] `:::charge`：游客页面里**搜不到里面的正文**（查看源码也没有）；评论成功后同浏览器立刻可见；把那条评论删掉又变回锁着。
-- [ ] 上传：图片 / 视频 / 文档各传一个；**在编辑区直接粘贴截图**会自动上传并插入 Markdown；`.html` / `.svg` / 改名的假图片都被拒。
+- [ ] 上传：图片 / 视频 / 文档各传一个（编辑页右侧拖放区 / `/files` 都试）；**在编辑区直接粘贴截图**会自动上传并插入 Markdown；`.html` / `.svg` / 改名的假图片都被拒。
 - [ ] `/files`：拖拽 / 选择 / 粘贴都能传；结果卡片给得出 Markdown 与直链；列表按类型筛选、分页、删除都正常（删完磁盘上也没了）；游客访问跳 `/admin`。
 - [ ] 正文图片不透明、按屏幕缩放，点一下能进灯箱（滚轮 / 拖动 / Esc）。
-- [ ] 手机宽度下布局不炸（顶栏、3:1 分栏、编辑器、文件卡片、视频）。
+- [ ] 手机宽度下布局不炸（顶栏、3:1 分栏、编辑器、文件卡片、管理页）。
 - [ ] 改动后确认 `git status` 里没有 `blog.db` / `.secret_key` / `__pycache__` / `uploads/` / `*.bak-*`。
 
 ## 8. 收尾

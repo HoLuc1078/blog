@@ -13,11 +13,8 @@
   var idleText = state ? state.innerHTML : "";
   var busy = 0;
 
-  function csrf() {
-    var m = document.querySelector('meta[name="csrf-token"]');
-    return m ? m.getAttribute("content") : "";
-  }
   function fmtSize(n) {
+    if (window.petalUpload && window.petalUpload.fmtSize) return window.petalUpload.fmtSize(n);
     n = Number(n) || 0;
     if (n < 1024) return n + " B";
     if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
@@ -151,31 +148,47 @@
     grid.insertBefore(card, grid.firstChild);
   }
 
+  /* 逐个分片上传，进度按「已传字节 / 总字节」汇总到 #uplState */
   function upload(files) {
-    if (!files || !files.length) return;
-    var fd = new FormData();
-    for (var i = 0; i < files.length; i++) {
-      fd.append("file", files[i], files[i].name || ("paste-" + Date.now() + ".png"));
+    var list = Array.prototype.slice.call(files || []);
+    if (!list.length) return;
+    if (!window.petalUpload) { toast("上传脚本没加载出来，刷新一下", "err"); return; }
+    var totalBytes = list.reduce(function (a, f) { return a + (f.size || 0); }, 0);
+    var doneBytes = 0, doneFiles = 0, pct = 0;
+
+    function paint() {
+      if (!state) return;
+      var cur = list[Math.min(doneFiles, list.length - 1)];
+      var loaded = doneBytes + pct * ((cur && cur.size) || 0);
+      var p = totalBytes ? Math.min(100, Math.round(loaded / totalBytes * 100)) : 100;
+      state.textContent = "正在上传 " + (doneFiles + 1) + "/" + list.length + " 个 · " +
+        fmtSize(loaded) + " / " + fmtSize(totalBytes) + " · " + p + "%";
     }
+
     setBusy(1);
-    fetch("/api/upload", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "X-CSRF-Token": csrf() },
-      body: fd
-    }).then(function (res) {
-      return res.json().catch(function () { return {}; });
-    }).then(function (j) {
+    paint();
+    var chain = Promise.resolve();
+    list.forEach(function (file) {
+      chain = chain.then(function () {
+        pct = 0;
+        return window.petalUpload(file, {
+          onProgress: function (sent, total, p) { pct = p || 0; paint(); }
+        }).then(function (f) {
+          addResult(f);
+          addCard(f);
+        }).catch(function (err) {
+          toast((err && err.message) || "上传失败", "err");
+        }).then(function () {
+          doneBytes += file.size || 0;
+          doneFiles++;
+          pct = 0;
+          paint();
+        });
+      });
+    });
+    return chain.then(function () {
       setBusy(-1);
-      if (!j.ok || !j.files || !j.files.length) {
-        toast(j.error || "上传失败", "err");
-        return;
-      }
-      j.files.forEach(function (f) { addResult(f); addCard(f); });
-      toast("已上传 " + j.files.length + " 个文件", "ok");
-    }).catch(function () {
-      setBusy(-1);
-      toast("网络错误，上传失败", "err");
+      if (doneFiles) toast("已上传 " + doneFiles + " 个文件", "ok");
     });
   }
 

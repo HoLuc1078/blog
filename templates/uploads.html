@@ -13,7 +13,7 @@
       <div class="upl-drop" id="uplDrop">
         <svg class="upl-drop-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 15.6V4.4"/><path d="M7.6 8.8 12 4.4l4.4 4.4"/><path d="M4.4 15.4v3a2.6 2.6 0 0 0 2.6 2.6h10a2.6 2.6 0 0 0 2.6-2.6v-3"/></svg>
         <div class="upl-drop-main" id="uplState">把文件拖到这里，或 <button type="button" class="upl-link" id="uplPick">选择文件</button>，也可以直接 Ctrl+V 粘贴</div>
-        <div class="upl-drop-sub dim">图片 / 视频 / 音频 / 文档；单个图片或文档最大 8MB，视频音频 64MB，一次最多 {{ 8 }} 个</div>
+        <div class="upl-drop-sub dim">图片 / 视频 / 音频 / 文档，大小不限；传不完下次接着传</div>
         <input type="file" id="uplInput" hidden multiple
                accept="image/*,video/*,audio/*,.pdf,.zip,.7z,.rar,.gz,.tar,.txt,.md,.csv,.json,.log,.py,.c,.h,.cpp,.hpp,.java,.pas,.tex,.doc,.docx,.xls,.xlsx,.ppt,.pptx">
       </div>
@@ -83,4 +83,5 @@
   {% include "author_col.html" %}
 </div>
 {% endblock %}
-{% block scripts %}<script src="/static/js/uploads.js"></script>{% endblock %}
+{% block scripts %}<script src="/static/js/uploader.js"></script>
+<script src="/static/js/uploads.js"></script>{% endblock %}

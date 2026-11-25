@@ -21,8 +21,9 @@
           {% for f in post.flags %}
           <span class="flag-tag flag-{{ f.key }}">{{ f.label }}</span>
           {% endfor %}
-          <span class="meta-item">发布于 {{ post.created }}</span>
+          <span class="meta-item">创建于 {{ post.created }}</span>
           <span class="meta-item">阅读 {{ post.views }}</span>
+          {% if post.edited %}<span class="meta-item">修改于 {{ post.updated }}</span>{% endif %}
           {% if can_edit %}
           <span class="art-actions">
             <a class="btn tiny" href="/a/{{ post.id }}/edit">编辑</a>
@@ -38,6 +39,15 @@
 
       {% if post.summary %}
       <div class="art-summary">{{ post.summary | md | safe }}</div>
+      {% endif %}
+
+      {% if outline and outline | length > 1 %}
+      <nav class="art-toc" aria-label="目录">
+        <div class="art-toc-head">目录</div>
+        {% for h in outline %}
+        <a class="art-toc-link toc-l{{ h.level }}" href="#{{ h.id }}">{{ h.text }}</a>
+        {% endfor %}
+      </nav>
       {% endif %}
 
       <div class="md-body art-body">{{ body_html | safe }}</div>
