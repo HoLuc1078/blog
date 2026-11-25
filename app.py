@@ -23,6 +23,7 @@ import os
 import random
 import re
 import secrets
+import shutil
 import sqlite3
 import threading
 import time
@@ -30,7 +31,8 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, unquote
 
 from flask import (Flask, abort, g, jsonify, make_response, redirect,
-                   render_template, request, send_from_directory, session, url_for)
+                   render_template, request, send_file, send_from_directory,
+                   session, url_for)
 from markupsafe import Markup
 from werkzeug.routing import IntegerConverter
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -90,7 +92,14 @@ COMMENT_RATE = (20, 600)       # 同一 IP：10 分钟最多 20 次提交尝试�
 UNLOCK_RATE = (8, 600)         # 同一 IP：10 分钟最多 8 次口令尝试
 CAPTCHA_RATE = (60, 600)       # 同一 IP：10 分钟最多领 60 张验证码图（PIL 逐像素画图不便宜）
 
-MAX_UPLOAD = 8 * 1024 * 1024
+MAX_UPLOAD = 8 * 1024 * 1024            # 头像（/api/avatar）
+
+# 附件（图片 / 文件）：不分片上限，前端按 CHUNK_SIZE 切片上传，支持断点续传
+UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")          # 合并后的成品：uploads/<files.id>
+UPLOAD_PARTS = os.path.join(UPLOAD_DIR, ".parts")       # 未完成的切片：.parts/<uid>/<i>.part
+CHUNK_SIZE = 4 * 1024 * 1024
+MAX_FILE_NAME = 120
+PART_TTL = 3 * 24 * 3600               # 超过 3 天的未完成切片在启动时清掉
 
 # 文章标签（编辑页三个选框；首页可勾选"不显示…"并可按标签筛选，全部在前端完成）
 FLAGS = [
@@ -157,6 +166,20 @@ CREATE TABLE IF NOT EXISTS site_cfg (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS files (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL,
+    size       INTEGER NOT NULL DEFAULT 0,
+    mime       TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS uploads (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    size       INTEGER NOT NULL DEFAULT 0,
+    mime       TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 
@@ -206,7 +229,7 @@ app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     PERMANENT_SESSION_LIFETIME=timedelta(days=30),
-    MAX_CONTENT_LENGTH=16 * 1024 * 1024,
+    MAX_CONTENT_LENGTH=32 * 1024 * 1024,     # 单个分片 4MB，这里留足余量
 )
 
 
@@ -221,6 +244,24 @@ def init_db():
     """建表（幂等）。老库的历史结构升级见 migrate.py。"""
     conn = sqlite3.connect(DB_PATH)
     conn.executescript(SCHEMA)
+    conn.commit()
+    os.makedirs(UPLOAD_PARTS, exist_ok=True)
+    # 清理太久没续传的切片（行 + 目录一起删）
+    cutoff = time.time() - PART_TTL
+    for row in conn.execute("SELECT id, created_at FROM uploads").fetchall():
+        ts = row["created_at"]
+        old = True
+        try:
+            dt = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            old = dt.timestamp() < cutoff
+        except (TypeError, ValueError):
+            pass
+        d = os.path.join(UPLOAD_PARTS, row["id"])
+        if old:
+            conn.execute("DELETE FROM uploads WHERE id=?", (row["id"],))
+            shutil.rmtree(d, ignore_errors=True)
+        elif not os.path.isdir(d):
+            conn.execute("DELETE FROM uploads WHERE id=?", (row["id"],))
     conn.commit()
     conn.close()
 
@@ -670,17 +711,12 @@ def inject_globals():
             "SELECT COALESCE(SUM(views),0) v FROM articles WHERE status=?",
             (ST_PUBLISHED,)).fetchone()["v"],
     }
-    recent = [dict(r) for r in db.execute(
-        "SELECT id, title FROM articles WHERE status=? "
-        "ORDER BY pin DESC, created_at DESC, id DESC LIMIT 6", (ST_PUBLISHED,)
-    ).fetchall()]
     unlocked = owner_unlocked()
     return {
         "is_owner": unlocked,
         "owner_set": has_owner_pass(),
         "site": load_cfg(),
         "stats": stats,
-        "recent_posts": recent,
         "all_tags": all_tags(),
         "csrf_token": _csrf_token,
         "theme_css": theme_css,
@@ -923,6 +959,7 @@ def article(aid):
     post = dict(row)
     post["created"] = fmt_dt(row["created_at"])
     post["updated"] = fmt_dt(row["updated_at"])
+    post["edited"] = (row["updated_at"] or "") != (row["created_at"] or "")
     post["tags"] = tag_list(row["tags"])
     post["flags"] = flag_list(row["flags"])
     post["draft"] = draft
@@ -931,6 +968,7 @@ def article(aid):
         db.commit()
         post["views"] = row["views"] + 1
     body_html = md_math.md_render(row["content_md"])
+    toc = md_math.outline(body_html)
     crows = db.execute(
         "SELECT id, parent_id, author_name, content, created_at FROM comments "
         "WHERE article_id=? ORDER BY created_at ASC, id ASC", (aid,)
@@ -943,7 +981,7 @@ def article(aid):
         cmt_parent = 0
     return render_template(
         "article.html", post=post, body_html=body_html, comments=comments,
-        can_edit=owner_unlocked(), cerr=cerr, cmt_parent=cmt_parent,
+        toc=toc, can_edit=owner_unlocked(), cerr=cerr, cmt_parent=cmt_parent,
         cmt_total=sum(1 + len(c["replies"]) for c in comments),
         cmt_name=unquote(request.cookies.get("petal_name", "")),
     )
@@ -1038,12 +1076,14 @@ def write_article():
                      "created_at": data["created_utc"] or ""}
             return render_template("editor.html", error=err, post=draft)
         db = get_db()
+        # 刚创建的文章「修改时间」= 创建时间；只有之后再发布才会刷新修改时间
+        created = data["created_utc"] or now_str()
         cur = db.execute(
             "INSERT INTO articles(title, summary, content_md, tags, pin, "
             "status, flags, icon, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
             (data["title"], data["summary"][:300], data["content"],
              data["tags"], data["pin"], data["status"], data["flags"], data["icon"],
-             data["created_utc"] or now_str(), now_str()),
+             created, created),
         )
         db.commit()
         if data["as_json"]:
@@ -1077,12 +1117,15 @@ def edit_article(aid):
                          status=data["status"],
                          created_at=data["created_utc"] or row["created_at"])
             return render_template("editor.html", error=err, post=draft)
+        # 只有「发布」才刷新修改时间；存草稿（status=draft）保持原值，
+        # 后台管理页写死的修改时间也照旧保留，等下次发布时再被覆盖。
+        updated = now_str() if data["status"] == ST_PUBLISHED else row["updated_at"]
         db.execute(
             "UPDATE articles SET title=?, summary=?, content_md=?, tags=?, pin=?, "
             "status=?, flags=?, icon=?, created_at=?, updated_at=? WHERE id=?",
             (data["title"], data["summary"][:300], data["content"], data["tags"],
              data["pin"], data["status"], data["flags"], data["icon"],
-             data["created_utc"] or row["created_at"], now_str(), aid),
+             data["created_utc"] or row["created_at"], updated, aid),
         )
         db.commit()
         if data["as_json"]:
@@ -1114,7 +1157,7 @@ def drafts():
     if not owner_unlocked():
         return redirect(url_for("admin_entry", next="/drafts"))
     rows = get_db().execute(
-        "SELECT * FROM articles WHERE status=? ORDER BY updated_at DESC, id DESC",
+        "SELECT * FROM articles WHERE status=? ORDER BY created_at DESC, id DESC",
         (ST_DRAFT,)).fetchall()
     return render_template("drafts.html", drafts=[{
         "id": r["id"], "title": r["title"], "tags": tag_list(r["tags"]),
@@ -1279,6 +1322,278 @@ def admin_entry():
 # ----------------------------------------------------------------------
 # 博主资料 / 站点设置（站长）
 # ----------------------------------------------------------------------
+# ----------------------------------------------------------------------
+# 后台管理（只有站长能进）：直接改置顶量 / 创建时间 / 修改时间 / 状态
+#
+# 这里写死的「修改时间」会原样存库；之后再从编辑页点发布，修改时间会被刷新成当下。
+# ----------------------------------------------------------------------
+@app.route("/manage")
+def manage():
+    gate = _required_owner()
+    if gate:
+        return gate
+    rows = get_db().execute(
+        "SELECT a.*, (SELECT COUNT(*) FROM comments c WHERE c.article_id=a.id) cmt "
+        "FROM articles a ORDER BY a.status DESC, a.pin DESC, a.created_at DESC"
+    ).fetchall()
+    posts = [{
+        "id": r["id"],
+        "title": r["title"],
+        "status": r["status"],
+        "pin": r["pin"],
+        "views": r["views"],
+        "cmt": r["cmt"],
+        "tags": tag_list(r["tags"]),
+        "created": fmt_dt(r["created_at"]),
+        "updated": fmt_dt(r["updated_at"]),
+        "created_input": input_dt(r["created_at"]),
+        "updated_input": input_dt(r["updated_at"]),
+    } for r in rows]
+    return render_template("manage.html", posts=posts, draft_n=sum(
+        1 for p in posts if p["status"] == ST_DRAFT))
+
+
+@app.route("/api/manage/<int:aid>", methods=["POST"])
+def api_manage(aid):
+    gate = _required_owner()
+    if gate:
+        return gate
+    db = get_db()
+    row = db.execute("SELECT * FROM articles WHERE id=?", (aid,)).fetchone()
+    if not row:
+        return jsonify(error="文章不存在"), 404
+    payload = request.get_json(silent=True) or {}
+    sets, vals = [], []
+
+    if "pin" in payload:
+        sets.append("pin=?")
+        vals.append(_to_pin(payload.get("pin")))
+    if "status" in payload:
+        st = (payload.get("status") or "").strip().lower()
+        if st not in (ST_PUBLISHED, ST_DRAFT):
+            return jsonify(error="状态不合法"), 400
+        sets.append("status=?")
+        vals.append(st)
+    if "created" in payload:
+        v = parse_created(payload.get("created"))
+        if v is False:
+            return jsonify(error="创建时间格式不正确"), 400
+        if v:
+            sets.append("created_at=?")
+            vals.append(v)
+    if "updated" in payload:
+        if payload.get("updated") in ("", None):
+            pass
+        else:
+            v = parse_created(payload.get("updated"))
+            if v is False:
+                return jsonify(error="修改时间格式不正确"), 400
+            sets.append("updated_at=?")
+            vals.append(v)
+    if not sets:
+        return jsonify(error="没有要更新的字段"), 400
+    vals.append(aid)
+    db.execute("UPDATE articles SET " + ", ".join(sets) + " WHERE id=?", vals)
+    db.commit()
+    row = db.execute("SELECT * FROM articles WHERE id=?", (aid,)).fetchone()
+    return jsonify(ok=True, id=aid, pin=row["pin"], status=row["status"],
+                   created=fmt_dt(row["created_at"]),
+                   updated=fmt_dt(row["updated_at"]),
+                   created_input=input_dt(row["created_at"]),
+                   updated_input=input_dt(row["updated_at"]))
+
+
+# ----------------------------------------------------------------------
+# 附件：分片上传 + 断点续传（站长专用），下载走 Range（/f/<id>）
+# ----------------------------------------------------------------------
+def _safe_name(raw, fallback="file"):
+    """原始文件名：去掉路径、控制字符与 Windows 非法字符，限长且保留扩展名。"""
+    name = (raw or "").replace("\\", "/").split("/")[-1]
+    name = re.sub(r"[\x00-\x1f\x7f<>:\"|?*]", "", name).strip().strip(".")
+    name = name or fallback
+    if len(name) > MAX_FILE_NAME:
+        stem, ext = os.path.splitext(name)
+        ext = ext[:20]
+        name = (stem[:MAX_FILE_NAME - len(ext)] or "file") + ext
+    return name
+
+
+def _uid_ok(uid):
+    return bool(re.fullmatch(r"[0-9a-f]{32}", uid or ""))
+
+
+def _part_dir(uid):
+    return os.path.join(UPLOAD_PARTS, uid)
+
+
+def _part_count(size):
+    return max(1, (int(size) + CHUNK_SIZE - 1) // CHUNK_SIZE)
+
+
+def _expected_size(size, idx):
+    """第 idx 片应有的字节数；越界返回 -1。"""
+    n = _part_count(size)
+    if idx < 0 or idx >= n:
+        return -1
+    return CHUNK_SIZE if idx < n - 1 else int(size) - CHUNK_SIZE * (n - 1)
+
+
+def _uploaded_parts(uid, size):
+    out = []
+    d = _part_dir(uid)
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return out
+    for fn in names:
+        if not fn.endswith(".part"):
+            continue
+        try:
+            idx = int(fn[:-5])
+        except ValueError:
+            continue
+        want = _expected_size(size, idx)
+        if want >= 0 and os.path.getsize(os.path.join(d, fn)) == want:
+            out.append(idx)
+    return sorted(out)
+
+
+def _file_url(fid, name):
+    return "/f/%d/%s" % (fid, quote(name or "file"))
+
+
+@app.route("/api/upload/init", methods=["POST"])
+def api_upload_init():
+    """开一个上传会话；带上旧 uid 且大小一致就复用（断点续传）。"""
+    gate = _required_owner()
+    if gate:
+        return gate
+    payload = request.get_json(silent=True) or {}
+    name = _safe_name(payload.get("name"))
+    try:
+        size = max(0, int(payload.get("size") or 0))
+    except (TypeError, ValueError):
+        size = 0
+    mime = (payload.get("mime") or "").strip()[:120]
+    db = get_db()
+    uid = (payload.get("uid") or "").strip()
+    row = db.execute("SELECT * FROM uploads WHERE id=?", (uid,)).fetchone() \
+        if _uid_ok(uid) else None
+    if row and int(row["size"]) == size:
+        uploaded = _uploaded_parts(uid, size)
+        if uploaded:
+            return jsonify(ok=True, uid=uid, chunk=CHUNK_SIZE, size=size,
+                           name=row["name"], uploaded=uploaded)
+        uid = ""
+    if not _uid_ok(uid):
+        uid = secrets.token_hex(16)
+    if row and int(row["size"]) != size:
+        db.execute("DELETE FROM uploads WHERE id=?", (uid,))
+        shutil.rmtree(_part_dir(uid), ignore_errors=True)
+    db.execute("INSERT OR REPLACE INTO uploads(id, name, size, mime, created_at) "
+               "VALUES(?,?,?,?,?)", (uid, name, size, mime, now_str()))
+    db.commit()
+    os.makedirs(_part_dir(uid), exist_ok=True)
+    return jsonify(ok=True, uid=uid, chunk=CHUNK_SIZE, size=size, name=name,
+                   uploaded=_uploaded_parts(uid, size))
+
+
+@app.route("/api/upload/<uid>/chunk/<int:idx>", methods=["POST"])
+def api_upload_chunk(uid, idx):
+    gate = _required_owner()
+    if gate:
+        return gate
+    if not _uid_ok(uid):
+        return jsonify(error="上传会话不存在"), 404
+    db = get_db()
+    row = db.execute("SELECT * FROM uploads WHERE id=?", (uid,)).fetchone()
+    if not row:
+        return jsonify(error="上传会话已过期，请重新开始"), 404
+    size = int(row["size"])
+    want = _expected_size(size, idx)
+    if want < 0:
+        return jsonify(error="分片序号越界"), 400
+    data = request.get_data(cache=False)
+    if len(data) != want:
+        return jsonify(error="分片大小不对（应为 %d 字节）" % want), 400
+    d = _part_dir(uid)
+    os.makedirs(d, exist_ok=True)
+    tmp = os.path.join(d, "%d.tmp" % idx)
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, os.path.join(d, "%d.part" % idx))
+    return jsonify(ok=True, uploaded=_uploaded_parts(uid, size), received=len(data))
+
+
+@app.route("/api/upload/<uid>", methods=["GET"])
+def api_upload_state(uid):
+    gate = _required_owner()
+    if gate:
+        return gate
+    if not _uid_ok(uid):
+        return jsonify(error="上传会话不存在"), 404
+    row = get_db().execute("SELECT * FROM uploads WHERE id=?", (uid,)).fetchone()
+    if not row:
+        return jsonify(error="上传会话已过期，请重新开始"), 404
+    size = int(row["size"])
+    return jsonify(ok=True, uid=uid, size=size, name=row["name"],
+                   chunk=CHUNK_SIZE, uploaded=_uploaded_parts(uid, size))
+
+
+@app.route("/api/upload/<uid>/complete", methods=["POST"])
+def api_upload_complete(uid):
+    gate = _required_owner()
+    if gate:
+        return gate
+    if not _uid_ok(uid):
+        return jsonify(error="上传会话不存在"), 404
+    db = get_db()
+    row = db.execute("SELECT * FROM uploads WHERE id=?", (uid,)).fetchone()
+    if not row:
+        return jsonify(error="上传会话已过期，请重新开始"), 404
+    size = int(row["size"])
+    n = _part_count(size)
+    uploaded = set(_uploaded_parts(uid, size))
+    if len(uploaded) != n:
+        missing = [i for i in range(n) if i not in uploaded]
+        return jsonify(error="还有分片没传完", missing=missing), 400
+    d = _part_dir(uid)
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
+    tmp = os.path.join(UPLOAD_DIR, ".merge-%s" % uid)
+    with open(tmp, "wb") as out:
+        for i in range(n):
+            with open(os.path.join(d, "%d.part" % i), "rb") as fp:
+                shutil.copyfileobj(fp, out, 1024 * 1024)
+    if os.path.getsize(tmp) != size:
+        os.remove(tmp)
+        return jsonify(error="合并后大小不对，请重新上传"), 400
+    cur = db.execute("INSERT INTO files(name, size, mime, created_at) VALUES(?,?,?,?)",
+                     (row["name"], size, row["mime"], now_str()))
+    fid = cur.lastrowid
+    os.replace(tmp, os.path.join(UPLOAD_DIR, str(fid)))
+    db.execute("DELETE FROM uploads WHERE id=?", (uid,))
+    db.commit()
+    shutil.rmtree(d, ignore_errors=True)
+    return jsonify(ok=True, id=fid, name=row["name"], size=size,
+                   mime=row["mime"], url=_file_url(fid, row["name"]))
+
+
+@app.route("/f/<int:fid>")
+@app.route("/f/<int:fid>/<path:name>")
+def download_file(fid, name=None):
+    """附件下载：send_file(conditional=True) 自带 Range / ETag，可断点续传。"""
+    row = get_db().execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone()
+    path = os.path.join(UPLOAD_DIR, str(fid))
+    if not row or not os.path.isfile(path):
+        abort(404)
+    mime = row["mime"] or ""
+    inline = mime.startswith("image/") or mime in (
+        "application/pdf", "video/mp4", "video/webm", "audio/mpeg", "audio/ogg")
+    return send_file(path, mimetype=mime or None, conditional=True,
+                     as_attachment=not inline, download_name=row["name"],
+                     max_age=0)
+
+
 @app.route("/api/site", methods=["POST"])
 def api_site():
     gate = _required_owner()

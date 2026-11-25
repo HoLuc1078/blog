@@ -21,6 +21,8 @@ Markdown 语法，外加本站原有的 LaTeX 支持。
 ✅ 反 AI 水印：`::anti-ai[隐藏文字]`（不可见，但复制时会带走）
 ✅ 表格样式：`::cute-table{tuack|three}[表 1]`
 ✅ 引用、列表、标题、分隔线、行内代码、自动链接、段内换行（行末两空格或 `\`）
+✅ 标题锚点：每个 h1-h6 自动生成 id（#文字），标题尾部带 `#` 可供站内跳转
+✅ 洛谷题目链接：`~luogu+P1001` → https://www.luogu.com.cn/problem/P1001
 ✅ 数学：`$..$`、`$$..$$`，以及本站额外支持的 `\\(..\\)`、`\\[..\\]`
 ❌ 上标 `^x^` / 下标 `~x~` / 高亮 `==x==` / `->居中<-` / `[TOC]` / 定义列表 /
    缩写 / 原始 HTML —— 洛谷一律按纯文本输出（公式请用 `$x^2$`、`$\\text{H}_2\\text{O}$`）
@@ -31,7 +33,7 @@ Markdown 语法，外加本站原有的 LaTeX 支持。
 2. `protect()`            摘出行内代码 → 数学 → 删除线 → 自动链接（代码与公式内部的
                           `$`、`~~`、URL 一律原样保留）
 3. `python-markdown`      渲染普通 Markdown（fenced_code / tables / footnotes / attr_list…）
-4. `_LuoguTreeprocessor`  任务列表、表格合并、colgroup、cute-table 包裹
+4. `_LuoguTreeprocessor`  任务列表、表格合并、colgroup、cute-table 包裹、标题锚点
 5. `_LuoguPostprocessor`  代码块行号 / 区间高亮（拆行成 <span class="md-line">）
 6. `sanitize()`           白名单净化（XSS 防护），类名走白名单，只放行任务列表复选框
 7. `_restore()`           回填公式 / 行内代码 / 删除线 / 容器 HTML
@@ -56,6 +58,7 @@ Markdown 语法，外加本站原有的 LaTeX 支持。
 
 import re
 import threading
+from html import unescape as _html_unescape
 from html.parser import HTMLParser
 from xml.etree import ElementTree as ET
 
@@ -510,10 +513,27 @@ _AUTOLINK = re.compile(
     r"(?<![\w/\"'=(<\[`>])(https?://[^\s<>\"'`）】」]+)")
 _AUTOLINK_TAIL = re.compile(r"[.,;:!?、。，；：！？]+$")
 
+# 洛谷题目快捷引用：~luogu+P1001 / ~luogu+CF1999A / ~luogu+AT_abc001_a
+_LUOGU_REF = re.compile(r"(?<![0-9A-Za-z_~])~luogu\+([A-Za-z]{1,4}(?:_[A-Za-z0-9]+)*[0-9][A-Za-z0-9_]*)")
+_LUOGU_CASE = re.compile(r"^([A-Za-z]+)(.*)$")
+
+
+def _luogu_id(raw):
+    """只把题号字母前缀转大写（AT_abc001_a → AT_abc001_a），其余原样。"""
+    m = _LUOGU_CASE.match(raw)
+    return m.group(1).upper() + m.group(2) if m else raw.upper()
+
 
 def _apply_inline_extras(text):
-    """删除线 + 裸链接自动识别（此时代码与公式已换成私有代理字符）。"""
+    """删除线 + 洛谷题目链接 + 裸链接自动识别（此时代码与公式已换成私有代理字符）。"""
     text = _STRIKE.sub(lambda m: "<del>" + m.group(1) + "</del>", text)
+
+    def _luogu(m):
+        pid = _luogu_id(m.group(1))
+        return (f'<a class="md-luogu" href="https://www.luogu.com.cn/problem/{pid}"'
+                f' target="_blank" rel="noopener">{pid}</a>')
+
+    text = _LUOGU_REF.sub(_luogu, text)
 
     def _link(m):
         url = m.group(1)
@@ -785,17 +805,61 @@ def _cute_tables(root, cute_map):
             parent.insert(min(idx, len(parent)), div)
 
 
+# ----------------------------------------------------------------------
+# 标题锚点：h1-h6 生成 id + 尾部 # 链接（文章页目录 / #标题 跳转都靠它）
+# ----------------------------------------------------------------------
+_SLUG_STRIP = re.compile(r"[*_`~\[\]()#>!|]+")
+_SLUG_BAD = re.compile(r"[^\w\-]+", re.U)
+_HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+
+
+def _slugify(text):
+    """标题文字 → 锚点 id（保留中英文数字，空白变 -，其余标点丢掉）。"""
+    t = (text or "").strip().lower()
+    t = _SLUG_STRIP.sub("", t)
+    t = re.sub(r"\s+", "-", t)
+    t = _SLUG_BAD.sub("", t)
+    t = re.sub(r"-{2,}", "-", t).strip("-")
+    return t[:60]
+
+
+def _heading_anchors(root, used):
+    """给每个标题写 id 并挂一个 # 链接；同一篇文档里 id 去重（-2 / -3…）。
+
+    容器里的标题由递归的 md_render() 先渲染，所以 used 集合要由扩展持有，
+    在顶层 md_render() 开始时清空。
+    """
+    for el in root.iter():
+        if el.tag not in _HEADING_TAGS:
+            continue
+        slug = _slugify("".join(el.itertext()))
+        if not slug:
+            slug = "section"
+        base = "h-" + slug
+        hid = base
+        n = 2
+        while hid in used:
+            hid = f"{base}-{n}"
+            n += 1
+        used.add(hid)
+        el.set("id", hid)
+        anchor = ET.SubElement(el, "a", {"class": "md-anchor", "href": "#" + hid})
+        anchor.text = "#"
+
+
 class _LuoguTreeprocessor(Treeprocessor):
-    def __init__(self, md=None, cute_map=None):
+    def __init__(self, md=None, cute_map=None, heading_ids=None):
         super().__init__(md)
         # 注意：不能写成 `cute_map or {}` —— 空 dict 是 falsy，
         # 那样 treeprocessor 会拿到另一个新字典，永远看不到后面填进去的表。
         self.cute_map = cute_map if cute_map is not None else {}
+        self.heading_ids = heading_ids if heading_ids is not None else set()
 
     def run(self, root):
         _task_lists(root)
         _cute_tables(root, self.cute_map)
         _merge_tables(root)
+        _heading_anchors(root, self.heading_ids)
         # 空属性（checked / disabled 等）在 XHTML 输出里也要是合法的
         return root
 
@@ -880,10 +944,12 @@ class _LuoguExtension(Extension):
     def __init__(self):
         super().__init__()
         self.cute_map = {}
+        self.heading_ids = set()
 
     def extendMarkdown(self, md):
         md.treeprocessors.register(
-            _LuoguTreeprocessor(md, self.cute_map), "luogu_tree", 5)
+            _LuoguTreeprocessor(md, self.cute_map, self.heading_ids),
+            "luogu_tree", 5)
         # 20 < RawHtmlPostprocessor 的 30，因此跑在「占位符还原」之后
         md.postprocessors.register(_LuoguPostprocessor(md), "luogu_code", 20)
 
@@ -907,6 +973,7 @@ _CLASS_ALLOW = re.compile(
     r"epigraph|has-source|cute-table|cute-table-tuack|cute-table-three|"
     r"invisible)$")
 _FOOTNOTE_ID = re.compile(r"^(?:user-content-)?fn(?:ref)?[-:][\w.-]+$")
+_HEADING_ID = re.compile(r"^h-[\w.-]{1,80}$")
 
 _URL_PROTO = re.compile(r"^(https?:|mailto:|#|/|\.\.?/)", re.I)
 _SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
@@ -971,8 +1038,10 @@ class _Sanitizer(HTMLParser):
                     bool(_URL_PROTO.match(v)) and len(v) <= 2000)
                 if ok:
                     allowed.append((kl, v))
-            elif kl == "id" and _FOOTNOTE_ID.match(v):
-                # 只放行脚注锚点 id，避免评论者用 id 撞掉站内元素
+            elif kl == "id" and (
+                    _FOOTNOTE_ID.match(v)
+                    or (tag in _HEADING_TAGS and _HEADING_ID.match(v))):
+                # 只放行脚注锚点与标题锚点 id，避免评论者用 id 撞掉站内元素
                 allowed.append((kl, v))
             elif kl == "open" and tag == "details":
                 allowed.append((kl, ""))
@@ -1148,14 +1217,26 @@ def md_render(content, strict=False):
     入口先把用户输入里的代理字符（\uE000~\uE007）删掉：它们是渲染器的内部占位符，
     留在正文里就能在属性位置引用 token，由 _restore() 回填时闭合引号 → 属性注入 XSS。
     """
+    # 容器是递归渲染的：只有最外层那次才清空标题 id 集合，内层共用同一份去重表
+    depth = getattr(_TLS, "depth", 0)
+    _TLS.depth = depth + 1
+    try:
+        return _md_render(content, strict=strict, first=(depth == 0))
+    finally:
+        _TLS.depth = depth
+
+
+def _md_render(content, strict=False, first=False):
     if not content:
         return ""
     text = _TOKEN_CHARS.sub("", content.replace("\r\n", "\n").replace("\r", "\n"))
 
+    engine, ext = _engine()
+    if first:
+        ext.heading_ids.clear()
     hstore = _TokenStore()
     md_text = _split_containers(text, hstore, strict=strict)
     protected, store = protect(md_text)
-    engine, ext = _engine()
     # 实例是复用的，必须手动 reset：否则上一个文档的脚注 / 引用定义会漏到下一篇
     engine.reset()
     ext.cute_map.clear()
@@ -1168,6 +1249,27 @@ def md_render(content, strict=False):
     safe = sanitize(html_text, strict=strict)
     out = _restore(safe, store)
     return _restore(out, hstore)
+
+
+_HEADING_BLOCK = re.compile(r"<h([1-6])\b([^>]*)>(.*?)</h\1>", re.S | re.I)
+_ATTR_ID = re.compile(r'\bid="([^"]+)"')
+_TAG_ONLY = re.compile(r"<[^>]*>")
+_ANCHOR_ONLY = re.compile(r'<a class="md-anchor".*?</a>', re.S)
+
+
+def outline(html):
+    """从渲染后的 HTML 抽出目录项：[{level, id, text}]（文章页「目录」用）。"""
+    items = []
+    for m in _HEADING_BLOCK.finditer(html or ""):
+        idm = _ATTR_ID.search(m.group(2))
+        if not idm:
+            continue
+        body = _ANCHOR_ONLY.sub("", m.group(3))
+        text = _html_unescape(_TAG_ONLY.sub("", body)).strip()
+        if not text:
+            continue
+        items.append({"level": int(m.group(1)), "id": idm.group(1), "text": text})
+    return items
 
 
 def plain_excerpt(content, limit=150):

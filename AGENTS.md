@@ -67,19 +67,25 @@ On_server/           服务器上那份数据库及其备份（**不进版本库
 
 templates/           Jinja2 模板（服务端渲染；除 editor.html 外都 extends base.html）
   base.html          全站骨架：<head>、主题预设脚本、图标 sprite、花瓣 canvas、顶栏
-                     （主题三档切换 + 草稿箱 / 写文章）、toast 容器、公共脚本引入。
+                     （主题三档切换 + 管理 / 草稿箱 / 写文章，后三个仅站长可见）、toast 容器、公共脚本引入。
   icons.html         内联 sprite：27 个本地自绘图标（24 水果 + 樱花/彩虹/四叶草），
                      每个页面都 include，所以这些图标可以直接 <use href="#名字">。
   index.html         首页：过滤条（不安全 / 负能量 / 非学术 + 标签 chips）、文章卡片列表、
-                     空状态、底部翻页 + 「每页 N 篇」数字输入框（**可手输，1–200，没有"全部"**）。
-  article.html       文章页：标题 / 图标 / 元信息 / 正文（md 渲染）/ 评论区（多级回复、
-                     验证码、站长删除按钮）/ 站长编辑入口。
-  editor.html        发文 / 改文页（洛谷风格全屏编辑器，独立页面不继承 base）：
-                     左右双栏 + 右侧文章设置（摘要、标签、置顶量、发布时间、过滤标记、
-                     图标搜索、存草稿）。逻辑在 static/js/editor.js。
-  drafts.html        草稿箱：仅站长可见，列出草稿并可继续编辑 / 发布 / 删除。
+                     空状态、底部翻页 + 「每页 N 篇」数字输入框（**可手输，1–200，没有"全部"**）；
+                     标题栏的「共 N 篇 · 显示 M 篇」由 index.js 实时改写。
+  article.html       文章页：标题 / 图标 / 元信息（发布于 + 改过才显示「修改于」）/ 正文（md 渲染）
+                     / 右下角浮动目录（标题 ≥2 个才出现）/ 评论区（多级回复、验证码、
+                     站长删除按钮）/ 站长编辑入口。
+  editor.html        发文 / 改文页（洛谷风格全屏编辑器，独立页面不继承 base，**没有顶栏**）：
+                     正文区顶部是「返回 + 标题输入」，tab 行右侧显示草稿时间；右侧文章设置
+                     （摘要、标签、置顶量、发布时间、过滤标记、图标搜索、图片 / 文件上传卡、
+                     存草稿）。逻辑在 static/js/editor.js。
+  drafts.html        草稿箱：仅站长可见，列出草稿（按创建时间倒序）并可继续编辑 / 发布 / 删除。
+  manage.html        后台管理 /manage：仅站长可见，逐篇改置顶量 / 创建时间 / 修改时间 / 状态，
+                     并带「编辑」入口。逻辑在 static/js/manage.js。
   admin.html         管理入口 /admin：设口令 / 输口令解锁 / 改口令 / 锁定。
   author_col.html    首页右侧作者栏（3:1 分栏的 1）：头像、昵称、简介、联系方式、友链、数据统计。
+                     标签栏与「最近文章」列表都已删：标签用上方过滤条的 chips，最近文章不再重复列。
   author_edit_modal.html  站长专用的「编辑作者栏 / 站点」弹窗（base.html 里按 is_owner 引入）。
   error.html         404 / 400 / 403 / 413 / 500 的统一样式错误页。
 
@@ -88,12 +94,16 @@ static/
                      直角与虚线分隔、首页卡片、编辑器、评论区、弹窗、翻页等。
   js/petals.js       花瓣粒子 canvas（1300 片自下而上飘动，鼠标附近被吸附绕转；
                      尊重 prefers-reduced-motion）。
-  js/app.js          全站公共脚本：toast、带 CSRF 头的 fetch 封装、KaTeX 客户端渲染、
-                     代码块复制、删除确认、作者栏编辑弹窗、验证码刷新、评论回复框。
+  js/app.js          全站公共脚本：toast、带 CSRF 头的 fetch 封装（window.postJSON）、KaTeX 客户端
+                     渲染、代码块复制、删除确认、作者栏编辑弹窗、验证码刷新、评论回复框、
+                     文章页浮动目录开关。
   js/index.js        首页列表：过滤 / 标签筛选 / 翻页 / 每页篇数（**全部在前端做，零请求**）；
-                     选择存 localStorage；多选标签时按命中标签数降序、再按置顶量降序重排。
+                     选择存 localStorage；多选标签时按命中标签数降序、再按置顶量降序重排；
+                     标题栏「共 N 篇 · 显示 M 篇」里 N = 全部已发布、M = 筛完剩下的。
   js/editor.js       编辑器逻辑：编辑-预览切换、快捷插入 Markdown 与 LaTeX、摘要、标签编辑、
-                     图标搜索与随机、置顶量、发布时间、过滤标记、本地草稿、提交前校验。
+                     图标搜索与随机、置顶量、发布时间、过滤标记、本地草稿、提交前校验，
+                     以及图片 / 文件上传（分片 + 进度条 + 断点续传 + 拖放）。
+  js/manage.js       后台管理页：逐行保存（POST /api/manage/<id>）、前端搜索 / 只看草稿过滤。
   icons.svg          iconfont sprite：380 个 ic-* 图标（约 800KB）。编辑器图标选择器直接
                      <use href="/static/icons.svg#ic-x">；文章页只内联用到的那几个 <symbol>。
   bg.jpg             背景图（同时是 THEME_FROM_BG 取色来源）。
@@ -102,6 +112,9 @@ static/
   sakura.svg         空状态插画（首页无文章 / 筛选无结果；sakura-dark.svg 暗色蓝色版）。
   note.svg           草稿箱空状态插画（note-dark.svg 暗色蓝色版）。
                      三张 -dark 版由 CSS 的 .theme-light-only / .theme-dark-only 按 data-theme 切换。
+
+uploads/             附件实体（文件名是 files.id）与 .parts/ 分片临时目录（**不进版本库**，
+                     启动时自动创建并清理 3 天前的残片）。
 ```
 
 ## 4. 数据模型（`app.py` 里的 `SCHEMA`，启动时幂等建表）
@@ -114,11 +127,18 @@ static/
 - **site_cfg**：键值表。站点标题 / 副标题 / 页脚 / 昵称 / 简介 / 联系方式 JSON（`author_contacts`）/ 友链 JSON（`author_links`）/
   `contacts_split`（旧 author_links 拆到联系方式的一次性标记）/ `owner_pass_hash`（站长口令哈希）。
   忘记口令：删掉 `owner_pass_hash` 这一行即可重设。
+- **files**：`id` / `name` / `size` / `mime` / `created_at` —— 上传完成的附件，实体是 `uploads/<id>`。
+  下载走 `/f/<id>[/<name>]`（`send_file(conditional=True)`，图片/PDF/音视频内联，其余当附件；支持 Range）。
+- **uploads**：`id`（32 位 hex 上传会话）/ `name` / `size` / `mime` / `created_at` —— 未完成的分片会话，
+  片落在 `uploads/.parts/<id>/<序号>.part`；启动时清理 3 天前的残片（连同 `files` 无主的 0 行不会存在）。
 
 ## 5. 关键约定（改代码前先看）
 
 1. **时间统一存 UTC**，格式 `YYYY-MM-DD HH:MM:SS`；展示时用 `fmt_dt()` 转东八区，
    反向用 `parse_created()` / 模板全局 `input_dt()`。别在别处自己拼时间字符串。
+   **创建 / 修改时间的语义**：新建时 `updated_at = created_at`；编辑器里存草稿不动 `updated_at`，
+   点发布才把它刷成当前时间（文章页只在两者不同时显示「修改于」）。`/manage` 可以直接写死
+   修改时间，但编辑器下一次发布就会覆盖它 —— **只有 /manage 写的时间可以被自己保留，编辑器发布永远赢**。
 2. **首页筛选 / 标签 / 翻页 / 每页篇数全在前端**（`static/js/index.js`）：服务端 `index()`
    一次把全部已发布文章给模板，之后不发任何请求。要加筛选维度就得同时改
    `index.html`（卡片上的 `data-*` 属性）和 `index.js`（`matches()` 等）。
@@ -151,7 +171,14 @@ static/
     `<style>` 块，nonce 管不到属性）。新增外部资源必须同步改 CSP，否则会被浏览器拦掉。
 11. **没有构建步骤**：改 JS/CSS 就是改文件，浏览器强刷即生效（静态文件走 Flask 默认缓存策略）。
     Python 侧因为 `DEBUG` 默认开，改完自动重载。
-12. **入库的边界**：`blog.db`、`.secret_key`、`On_server/`、`*.bak-*`、`__pycache__/` 都被
+12. **附件上传是分片的**：`POST /api/upload/init`（可带 `uid` 续传，返回 `chunk` 与已完成的 `uploaded`）→
+    `POST /api/upload/<uid>/chunk/<idx>`（裸二进制，`Content-Type: application/octet-stream`，长度必须等于
+    期望值）→ `POST /api/upload/<uid>/complete`（合并 + 入库 + 返回 `url`）。单片 `CHUNK_SIZE = 4MB`，
+    `MAX_CONTENT_LENGTH` 因此只有 32MB（单文件总量**不限**，靠分片）。全部是站长专属接口，POST 照样要 CSRF 头。
+13. **Markdown 的两个私有扩展**在 `md_math.py`：`~luogu+P1001` 渲染成洛谷题面链接（`a.md-luogu`），
+    标题（h1–h6）自动带 `id="h-…"` 锚点 + 悬挂的 `#` 链接，`md_math.outline(html)` 再抽成文章页目录。
+    标题 id 的白名单在 `sanitize()` 的 `_HEADING_ID` 里，改 slug 规则要一起改。
+14. **入库的边界**：`blog.db`、`.secret_key`、`On_server/`、`uploads/`、`*.bak-*`、`__pycache__/` 都被
     `.gitignore` 忽略，**不要 add -f**。数据库结构变更要同时更新 `SCHEMA`（幂等）和 `migrate.py`。
 
 ## 6. 常见改动落在哪里
@@ -162,6 +189,8 @@ static/
 | 改 Markdown / LaTeX 语法或净化白名单 | `md_math.py`（并同步 README 的语法清单） |
 | 改首页卡片、过滤条、翻页区 | `templates/index.html` + `static/js/index.js` + `static/css/style.css` |
 | 改编辑器界面与交互 | `templates/editor.html` + `static/js/editor.js` |
+| 改附件上传 / 下载 | `app.py` 的 `/api/upload/*`、`/f/<id>` 与 `static/js/editor.js` 的上传器 |
+| 改后台管理页（改置顶量 / 时间 / 状态） | `templates/manage.html` + `static/js/manage.js` + `/api/manage/<id>` |
 | 改配色 / 主题档位 | `static/css/style.css` 的 CSS 变量；想让主色跟着背景图走则开 `THEME_FROM_BG=1` |
 | 加图标 | 本地自绘的加进 `templates/icons.html` + `app.py` 的 `LOCAL_ICONS`；iconfont 的丢进 `static/icons.svg`（自动识别） |
 | 改站点文案 / 昵称 / 链接的默认值 | `app.py` 的 `load_cfg()` 与 `templates/author_col.html` |
@@ -173,8 +202,11 @@ static/
 - [ ] `python app.py` 起得来，控制台端口与 `debug=on/off` 打印符合预期。
 - [ ] `DEBUG=0 python app.py` 确实关掉了调试（出错页不再显示堆栈）。
 - [ ] 首页：文章列表、过滤三连、标签 chips、翻页、**每页篇数手输**（输 1 / 6 / 200 / 999 / 清空 / 非数字）都正常。
-- [ ] 未解锁时访问 `/write`、`/drafts`，游客访问草稿链接 → 行为分别是跳 `/admin`、404。
+- [ ] 未解锁时访问 `/write`、`/drafts`、`/manage`，游客访问草稿链接 → 行为分别是跳 `/admin`、404。
 - [ ] 发文 / 改文 / 存草稿 / 发布草稿 / 删除；评论 + 回复 + 删除 + 验证码。
+- [ ] 新建文章不显示「修改于」，发布后再编辑发布才出现；`/manage` 改完的时间编辑器一发布就被覆盖。
+- [ ] 编辑器上传：拖一个 >4MB 的文件看进度条，中途刷新页面再选同一个文件能续传；下载大文件断点续传。
+- [ ] 文章页 `~luogu+P1001` 变链接、`#标题` 有锚点、右下角目录能跳。
 - [ ] 手机宽度下布局不炸（顶栏、3:1 分栏、编辑器）。
 - [ ] 改动后确认 `git status` 里没有 `blog.db` / `.secret_key` / `__pycache__` / `*.bak-*`。
 

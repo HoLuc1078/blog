@@ -27,23 +27,19 @@
   {% if error %}
   <div class="ed-error">{{ error }}</div>
   {% endif %}
-  <!-- 顶栏：返回 / 标题（发布与存草稿放在右侧设置栏） -->
-  <header class="editor-top">
-    <a class="back-link" href="/">&lt; 返回</a>
-    <input type="text" class="ed-title" id="edTitle" maxlength="120" placeholder="标题"
-           value="{{ post.title if post else '' }}" autocomplete="off">
-    <div class="ed-top-right">
-      <span class="draft-badge" id="edDraftBadge"{% if not (post and post.status == 'draft') %} hidden{% endif %}>草稿</span>
-      <span class="dim small draft-state" id="draftState"></span>
-    </div>
-  </header>
-
   <div class="editor-split">
-    <!-- 主编辑区：markdown 源码 / 预览 双标签 -->
+    <!-- 主编辑区：标题 + markdown 源码 / 预览 双标签 -->
     <section class="ed-main">
+      <div class="ed-titlebar">
+        <a class="ed-back" href="/" title="返回首页" aria-label="返回首页">&lt;</a>
+        <input type="text" class="ed-title" id="edTitle" maxlength="120" placeholder="标题"
+               value="{{ post.title if post else '' }}" autocomplete="off">
+        <span class="draft-badge" id="edDraftBadge"{% if not (post and post.status == 'draft') %} hidden{% endif %}>草稿</span>
+      </div>
       <div class="ed-tabs">
         <button type="button" class="tab-btn active" data-tab="edit">编辑</button>
         <button type="button" class="tab-btn" data-tab="preview">预览</button>
+        <span class="ed-tab-right"><span class="dim small draft-state" id="draftState"></span></span>
       </div>
 
       <textarea id="edContent" class="ed-content" spellcheck="false"
@@ -98,7 +94,7 @@
         <input type="hidden" id="edIcon" value="{{ post_icon(post) }}">
 
         <h4 class="side-title">置顶量</h4>
-        <input type="number" id="edPin" min="0" max="999" step="1"
+        <input type="number" id="edPin" min="-999" max="999" step="1"
                value="{{ (post.pin if post else 0) or 0 }}">
 
         <h4 class="side-title">发布时间</h4>
@@ -112,6 +108,16 @@
             {% if post and key in (post.flags or '').split(',') %}checked{% endif %}><span>{{ label }}</span></label>
           {% endfor %}
         </div>
+      </div>
+
+      <div class="glass side-card">
+        <h4 class="side-title">图片 / 文件</h4>
+        <div class="up-drop" id="edDrop">
+          <input type="file" id="edFiles" multiple hidden>
+          <button class="btn ghost full-btn" type="button" id="edPick">选择文件</button>
+          <div class="dim small up-hint">拖进来也行</div>
+        </div>
+        <div class="up-list" id="edUpList"></div>
       </div>
 
       <div class="glass side-card">

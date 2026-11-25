@@ -24,8 +24,7 @@
             {% for f in p.flags %}<span class="flag-tag flag-{{ f.key }}">{{ f.label }}</span>{% endfor %}
           </div>
           <div class="post-meta dim">
-            <span class="meta-item">发布时间 {{ p.created }}</span>
-            <span class="meta-item">最后修改 {{ p.updated }}</span>
+            <span class="meta-item">创建于 {{ p.created }}</span>
           </div>
           <div class="draft-actions">
             <a class="btn small" href="/a/{{ p.id }}/edit">继续编辑</a>

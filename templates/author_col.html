@@ -56,30 +56,6 @@
       </div>
       {% endif %}
 
-      {% if all_tags %}
-      <div class="link-sec">
-        <div class="link-title">标签 · Tags</div>
-        <ul class="author-links cat-links">
-          {% for t in all_tags %}
-          <li><a href="/?tag={{ t.name | urlencode }}">
-            <span class="dot" aria-hidden="true"></span>{{ t.name }}<span class="cat-n">{{ t.n }}</span>
-          </a></li>
-          {% endfor %}
-        </ul>
-      </div>
-      {% endif %}
-
-      {% if recent_posts %}
-      <div class="link-sec">
-        <div class="link-title">最近文章 · Recent</div>
-        <ul class="author-links recent-links">
-          {% for p in recent_posts %}
-          <li><a href="/a/{{ p.id }}"><span class="dot" aria-hidden="true"></span>{{ p.title }}</a></li>
-          {% endfor %}
-        </ul>
-      </div>
-      {% endif %}
-
       {% if is_owner %}
       <button class="btn ghost edit-author-btn" type="button" id="editAuthorBtn">编辑作者栏</button>
       {% endif %}

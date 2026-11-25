@@ -116,6 +116,7 @@
 
     if (emptyEl) emptyEl.hidden = shown.length > 0;
     if (meta) {
+      /* 共 N 篇 = 全部已发布；显示 M 篇 = 当前过滤 / 标签筛完剩下的（两者一样时不重复报） */
       meta.textContent = "共 " + cards.length + " 篇" +
         (shown.length !== cards.length ? " · 显示 " + shown.length + " 篇" : "") +
         (pages > 1 ? " · 第 " + state.page + " / " + pages + " 页" : "");

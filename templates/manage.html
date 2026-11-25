@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}管理 · {{ site.site_title }}{% endblock %}
+{% block content %}
+<div class="layout">
+  <main class="main-col">
+    <a class="back-link dim" href="/">‹ 返回首页</a>
+
+    <section class="latest-board">
+      <header class="latest-head">
+        <h2 class="latest-title">文章管理</h2>
+        <span class="latest-sub">{{ posts | length }} 篇</span>
+      </header>
+
+      <div class="mg-bar">
+        <input type="search" id="mgSearch" placeholder="搜标题 / 标签" autocomplete="off">
+        <label class="mg-check"><input type="checkbox" id="mgOnlyDraft"> 只看草稿</label>
+        <span class="dim small" id="mgCount"></span>
+      </div>
+
+      <div class="mg-list" id="mgList">
+        {% for p in posts %}
+        <article class="mg-row" data-id="{{ p.id }}" data-status="{{ p.status }}"
+                 data-key="{{ p.title }} {{ p.tags | join(' ') }}">
+          <div class="mg-head">
+            <a class="mg-title" href="/a/{{ p.id }}">{{ p.title }}</a>
+            <span class="mg-badge {{ p.status }}">{{ '草稿' if p.status == 'draft' else '已发布' }}</span>
+            <span class="dim small">阅读 {{ p.views }} · 评论 {{ p.cmt }}</span>
+            <a class="btn tiny" href="/a/{{ p.id }}/edit">编辑</a>
+          </div>
+          <div class="mg-fields">
+            <label>置顶
+              <input type="number" class="mg-pin" min="-999" max="999" step="1" value="{{ p.pin }}">
+            </label>
+            <label>创建
+              <input type="datetime-local" class="mg-created" value="{{ p.created_input }}">
+            </label>
+            <label>修改
+              <input type="datetime-local" class="mg-updated" value="{{ p.updated_input }}">
+            </label>
+            <label>状态
+              <select class="mg-status">
+                <option value="published"{% if p.status == 'published' %} selected{% endif %}>已发布</option>
+                <option value="draft"{% if p.status == 'draft' %} selected{% endif %}>草稿</option>
+              </select>
+            </label>
+            <button class="btn tiny btn-primary mg-save" type="button">保存</button>
+            <span class="mg-msg small dim"></span>
+          </div>
+          <div class="mg-tags dim small">{{ p.tags | join(' · ') }}</div>
+        </article>
+        {% endfor %}
+      </div>
+    </section>
+  </main>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/js/manage.js"></script>{% endblock %}

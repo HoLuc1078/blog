@@ -210,6 +210,7 @@
         created: createdEl ? createdEl.value : "",
         flags: flagValues(),
         icon: iconEl ? iconEl.value : "",
+        files: upFiles.slice(-50),
         ts: Date.now()
       };
       localStorage.setItem(DRAFT_KEY, JSON.stringify(data));
@@ -225,6 +226,15 @@
     var d;
     try { d = JSON.parse(raw); } catch (e) { return; }
     if (!d || typeof d.c !== "string") return;
+    if (Array.isArray(d.files)) {
+      d.files.forEach(function (f) {
+        if (!f || !f.url || !f.name) return;
+        var dup = upFiles.some(function (x) { return x.url === f.url; });
+        if (dup) return;
+        upFiles.push(f);
+        renderDone(f, true);
+      });
+    }
     if (aid && !contentEl.value && d.ts) return; // 编辑旧文章不自动覆盖
     if (!contentEl.value && d.c) {
       titleEl.value = d.t || "";
@@ -365,6 +375,267 @@
   if (p2) p2.addEventListener("click", submitForm);
   var save2 = $("edSave2");
   if (save2) save2.addEventListener("click", function () { send("draft"); });
+
+  /* ---------- 附件：分片上传 / 断点续传（服务端只在合并完成后才入库） ---------- */
+  var dropEl = $("edDrop");
+  var filesEl = $("edFiles");
+  var pickBtn = $("edPick");
+  var upListEl = $("edUpList");
+  var UP_KEY = "petal.uploads." + (aid || "new");
+  var upFiles = [];        // 已上传成功的附件（跟着本地草稿一起存）
+  var upTasks = [];
+
+  function csrfMeta() {
+    var m = document.querySelector('meta[name="csrf-token"]');
+    return m ? m.getAttribute("content") : "";
+  }
+
+  function fmtSize(n) {
+    n = Number(n) || 0;
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    if (n < 1024 * 1024 * 1024) return (n / 1048576).toFixed(1) + " MB";
+    return (n / 1073741824).toFixed(2) + " GB";
+  }
+
+  function upMap() {
+    try { return JSON.parse(localStorage.getItem(UP_KEY) || "{}") || {}; }
+    catch (e) { return {}; }
+  }
+  function upMapSave(map) {
+    try { localStorage.setItem(UP_KEY, JSON.stringify(map)); } catch (e) { /* ignore */ }
+  }
+
+  function mkBar() {
+    var bar = document.createElement("div");
+    bar.className = "up-bar";
+    var fill = document.createElement("i");
+    bar.appendChild(fill);
+    return { bar: bar, fill: fill };
+  }
+
+  /* 上传中 / 已完成的文件卡片 */
+  function upCard(name, size) {
+    var card = document.createElement("div");
+    card.className = "up-item";
+    var nm = document.createElement("div");
+    nm.className = "up-name";
+    nm.textContent = name;
+    nm.title = name + " · " + fmtSize(size);
+    var b = mkBar();
+    var meta = document.createElement("div");
+    meta.className = "up-meta dim small";
+    var status = document.createElement("span");
+    var pct = document.createElement("span");
+    meta.appendChild(status);
+    meta.appendChild(pct);
+    var acts = document.createElement("div");
+    acts.className = "up-acts";
+    card.appendChild(nm);
+    card.appendChild(b.bar);
+    card.appendChild(meta);
+    card.appendChild(acts);
+    return { card: card, fill: b.fill, status: status, pct: pct, acts: acts };
+  }
+
+  function addBtn(parent, label, cls, fn) {
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn ghost tiny" + (cls ? " " + cls : "");
+    btn.textContent = label;
+    btn.addEventListener("click", fn);
+    parent.appendChild(btn);
+    return btn;
+  }
+
+  function setBar(ui, percent, note) {
+    ui.fill.style.width = Math.max(0, Math.min(100, percent)) + "%";
+    if (note) ui.status.textContent = note;
+    ui.pct.textContent = Math.round(percent) + "%";
+  }
+
+  function insertMd(text) {
+    if (!contentEl) return;
+    var v = contentEl.value, s = contentEl.selectionStart, e = contentEl.selectionEnd;
+    contentEl.value = v.slice(0, s) + text + v.slice(e);
+    var pos = s + text.length;
+    contentEl.focus();
+    contentEl.setSelectionRange(pos, pos);
+    onInput();
+  }
+
+  function mdFor(f) {
+    var label = (f.name || "file").replace(/\]/g, "\\]");
+    if ((f.mime || "").indexOf("image/") === 0) return "![" + label + "](" + f.url + ")";
+    return "[" + label + "](" + f.url + ")";
+  }
+
+  /* 已完成的文件：进度条 100%，可插入 / 复制链接 */
+  function renderDone(f, quiet) {
+    var ui = upCard(f.name, f.size);
+    ui.card.classList.add("done");
+    ui.card.setAttribute("data-url", f.url);
+    setBar(ui, 100, "已上传");
+    addBtn(ui.acts, "插入", "", function () {
+      insertMd(mdFor(f));
+      toast("已插入", "ok");
+    });
+    addBtn(ui.acts, "复制链接", "", function () {
+      var url = f.url;
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(location.origin + url).then(function () {
+          toast("链接已复制", "ok");
+        });
+      }
+    });
+    upListEl.appendChild(ui.card);
+    if (!quiet) {
+      upFiles.push(f);
+      scheduleDraft();
+    }
+    return ui;
+  }
+
+  function startTask(task) {
+    task.paused = false;
+    task.cancelled = false;
+    setBar(task.ui, task.size ? 0 : 100, "准备中…");
+    task.ui.acts.textContent = "";
+    addBtn(task.ui.acts, "暂停", "", function () {
+      task.paused = true;
+      if (task.xhr) task.xhr.abort();
+      task.ui.acts.textContent = "";
+      addBtn(task.ui.acts, "继续", "accent", function () { startTask(task); });
+      addBtn(task.ui.acts, "取消", "", function () { dropTask(task); });
+      setBar(task.ui, task.pct || 0, "已暂停");
+    });
+    addBtn(task.ui.acts, "取消", "", function () { dropTask(task); });
+    var saved = task.uid || (upMap()[task.key] || {}).uid || "";
+    postJSON("/api/upload/init", {
+      name: task.name, size: task.size, mime: task.mime, uid: saved
+    }).then(function (j) {
+      if (!j.ok) throw new Error(j.need_owner ? "站长口令未解锁" : (j.error || "初始化失败"));
+      task.uid = j.uid;
+      task.chunk = j.chunk || 4 * 1024 * 1024;
+      var m = upMap();
+      m[task.key] = { uid: j.uid, name: task.name, size: task.size };
+      upMapSave(m);
+      var total = Math.max(1, Math.ceil(task.size / task.chunk));
+      var have = {};
+      (j.uploaded || []).forEach(function (i) { have[i] = 1; });
+      if (j.uploaded && j.uploaded.length) {
+        setBar(task.ui, Math.min(99, j.uploaded.length * 100 / total), "续传中…");
+      }
+      var chain = Promise.resolve();
+      for (var i = 0; i < total; i++) {
+        (function (idx) {
+          if (have[idx]) return;
+          chain = chain.then(function () {
+            if (task.paused || task.cancelled) throw new Error("已暂停");
+            return putChunk(task, idx, total);
+          });
+        })(i);
+      }
+      return chain;
+    }).then(function () {
+      if (task.cancelled) return;
+      if (task.paused) return;
+      return postJSON("/api/upload/" + task.uid + "/complete", {}).then(function (j) {
+        if (!j.ok) throw new Error(j.error || "合并失败");
+        var f = { name: j.name, url: j.url, size: j.size, mime: j.mime || task.mime };
+        task.ui.card.remove();
+        upTasks = upTasks.filter(function (t) { return t !== task; });
+        var ui = renderDone(f, false);
+        ui.card.classList.add("fresh");
+        insertMd(mdFor(f));
+        toast("已上传并插入：" + f.name, "ok");
+      });
+    }).catch(function (e) {
+      if (task.cancelled) return;
+      if (task.paused) { setBar(task.ui, task.pct || 0, "已暂停"); return; }
+      setBar(task.ui, task.pct || 0, "失败：" + (e && e.message ? e.message : "未知错误"));
+      task.ui.acts.textContent = "";
+      addBtn(task.ui.acts, "重试", "accent", function () { startTask(task); });
+      addBtn(task.ui.acts, "取消", "", function () { dropTask(task); });
+    });
+  }
+
+  function putChunk(task, idx, total) {
+    var start = idx * task.chunk;
+    var end = Math.min(task.size, start + task.chunk);
+    var blob = task.file.slice(start, end);
+    return new Promise(function (resolve, reject) {
+      var xhr = new XMLHttpRequest();
+      task.xhr = xhr;
+      xhr.open("POST", "/api/upload/" + task.uid + "/chunk/" + idx, true);
+      xhr.setRequestHeader("X-CSRF-Token", csrfMeta());
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+      xhr.upload.onprogress = function (ev) {
+        if (!ev.lengthComputable) return;
+        var pct = (start + ev.loaded) * 100 / Math.max(1, task.size);
+        task.pct = pct;
+        setBar(task.ui, pct, fmtSize(start + ev.loaded) + " / " + fmtSize(task.size) +
+               " · 第 " + (idx + 1) + "/" + total + " 段");
+      };
+      xhr.onload = function () {
+        var j = null;
+        try { j = JSON.parse(xhr.responseText); } catch (e) { /* ignore */ }
+        if (xhr.status >= 200 && xhr.status < 300 && j && j.ok) resolve(j);
+        else reject(new Error((j && j.error) || ("HTTP " + xhr.status)));
+      };
+      xhr.onerror = function () { reject(new Error("网络异常")); };
+      xhr.onabort = function () { reject(new Error("已暂停")); };
+      xhr.send(blob);
+    });
+  }
+
+  function dropTask(task) {
+    task.cancelled = true;
+    task.paused = true;
+    if (task.xhr) task.xhr.abort();
+    task.ui.card.remove();
+    upTasks = upTasks.filter(function (t) { return t !== task; });
+  }
+
+  function addFiles(fileList) {
+    [].slice.call(fileList || []).forEach(function (f) {
+      var key = f.name + ":" + f.size + ":" + (f.lastModified || 0);
+      var ui = upCard(f.name, f.size);
+      upListEl.appendChild(ui.card);
+      setBar(ui, 0, "等待中…");
+      var task = {
+        file: f, key: key, uid: "", name: f.name, size: f.size,
+        mime: f.type || "", pct: 0, paused: false, cancelled: false, ui: ui
+      };
+      upTasks.push(task);
+      startTask(task);
+    });
+  }
+
+  if (pickBtn && filesEl) {
+    pickBtn.addEventListener("click", function () { filesEl.click(); });
+    filesEl.addEventListener("change", function () {
+      addFiles(filesEl.files);
+      filesEl.value = "";
+    });
+  }
+  if (dropEl) {
+    ["dragenter", "dragover"].forEach(function (ev) {
+      dropEl.addEventListener(ev, function (e) {
+        e.preventDefault();
+        dropEl.classList.add("over");
+      });
+    });
+    ["dragleave", "drop"].forEach(function (ev) {
+      dropEl.addEventListener(ev, function (e) {
+        e.preventDefault();
+        dropEl.classList.remove("over");
+      });
+    });
+    dropEl.addEventListener("drop", function (e) {
+      if (e.dataTransfer && e.dataTransfer.files) addFiles(e.dataTransfer.files);
+    });
+  }
 
   /* ---------- 启动 ---------- */
   renderTags();

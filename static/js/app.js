@@ -327,6 +327,33 @@
     });
   }
 
+  /* ---------- 文章页目录（#标题 锚点） ---------- */
+  function bindToc() {
+    var fab = $("#tocFab");
+    var panel = $("#tocPanel");
+    if (!fab || !panel) return;
+
+    function setOpen(on) {
+      panel.classList.toggle("open", on);
+      fab.setAttribute("aria-expanded", on ? "true" : "false");
+    }
+
+    fab.addEventListener("click", function () {
+      setOpen(!panel.classList.contains("open"));
+    });
+    document.addEventListener("click", function (e) {
+      if (!panel.classList.contains("open")) return;
+      if (panel.contains(e.target) || fab.contains(e.target)) return;
+      setOpen(false);
+    });
+    panel.addEventListener("click", function (e) {
+      if (e.target.closest("a")) setOpen(false);
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") setOpen(false);
+    });
+  }
+
   /* ---------- 启动 ---------- */
   function init() {
     bindConfirms();
@@ -336,6 +363,7 @@
     bindExternalImages();
     bindAuthorEditor();
     bindCommentReply();
+    bindToc();
     attachCodeCopy(document.body);
     renderMath(document.body);
   }
