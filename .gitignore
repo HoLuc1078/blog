@@ -1,5 +1,3 @@
-__pycache__/
-*.pyc
 .vs/
 blog.db
 *.bak-*
@@ -21,3 +19,9 @@ recovered.*
 luogu-saver/
 yingaobichibang/
 _sync_tmp/
+
+# 部署脚手架：只属于服务器，不是应用源码，别往仓库里塞
+update.sh
+Dockerfile
+Dockerfile.runtime
+.dockerignore

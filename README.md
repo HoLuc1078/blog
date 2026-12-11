@@ -125,9 +125,11 @@ docker run -d --name blog --restart unless-stopped \
 - 管理端在宿主机上绑 `127.0.0.1`，需要时走 SSH 隧道：`ssh -L 57773:127.0.0.1:57773 user@server`，然后本地开 <http://127.0.0.1:57773>。
 - 端口、数据库路径等都可以用 `-e PORT=… -e ADMIN_PORT=… -e DB_PATH=…` 覆盖。
 
-### 3. update.sh（本项目的实际部署方式）
+### 3. 部署脚本（`update.sh`，不在仓库里）
 
-`update.sh` = `git fetch` + `reset --hard` → **在宿主机上** `cargo build --release` → 用 `Dockerfile.runtime` 把二进制打进 `debian:bookworm-slim` → 停旧容器、**备份 `blog.db`**（`blog.db.bak-<时间戳>`，默认留 10 份，装了 `sqlite3` 还会跑一遍 `PRAGMA integrity_check`）→ 重建容器 → 健康检查（公网 `GET /`、管理端 `GET /manage`，30 次 ×1s，失败打印 `docker logs --tail 30` 和回滚命令）。
+真正在用的部署脚本是 `update.sh`，**它不提交到 git**（`.gitignore` 里有），只放在服务器的仓库目录（本项目是 `/var/blog/update.sh`）。理由：它是这台机器的运维脚本，不是应用源码，塞进仓库会让每次同步都牵扯到一个和代码无关的文件。
+
+脚本的流程：`git fetch` + `reset --hard` → **在宿主机上** `cargo build --release` → 现生成一个最小 Dockerfile（`debian:bookworm-slim` + ca-certificates + 这个二进制）并 `docker build` → 停旧容器、**备份 `blog.db`**（`blog.db.bak-<时间戳>`，默认留 10 份，装了 `sqlite3` 还会跑一遍 `PRAGMA integrity_check`）→ 重建容器 → 健康检查（公网 `GET /`、管理端 `GET /manage`，30 次 ×1s，失败打印 `docker logs --tail 30` 和回滚命令）。
 
 每次更新都留两条后路：新镜像同时打 `:latest` 和 `:<时间戳>`；旧容器不删，改名成 `<容器名>-prev`。回滚：`docker rm -f blog && docker rename blog-prev blog && docker start blog`。
 
@@ -140,6 +142,7 @@ NO_SYNC=1 ./update.sh            # 不同步，就地用当前工作区编译
 NO_RESTART=1 ./update.sh         # 只同步代码，不编译、不重启
 SKIP_BUILD=1 ./update.sh         # 用 target/release 里已有的二进制，只重建容器
 PROXY= ./update.sh               # 本次 git 不走代理
+REPO_DIR=/var/blog /tmp/update.sh # 脚本不在仓库目录时，显式指定仓库路径
 ```
 
 | 变量 | 默认 | 作用 |
@@ -205,10 +208,8 @@ src/                      后端全部源码（见下）
 templates/                Jinja2 模板（minijinja 渲染，前端未改）
 static/                   样式、脚本、图标 sprite、背景图、头像、favicon
 uploads/                  附件（YYYY/MM/<原文件名>.<ext>；.parts/ 是分片暂存；不进版本库）
-Dockerfile                多阶段构建（rust:1-bookworm → debian:bookworm-slim），换机器 / CI 用
-Dockerfile.runtime        只要二进制的运行时镜像（debian-slim + ca-certificates），update.sh 用这个
-.dockerignore             构建上下文排除项
-update.sh                 服务器同步 + 宿主机编译 + 重建容器 + 双端口健康检查
+（update.sh / Dockerfile / .dockerignore 这些部署脚手架**不入库**，
+   它们在服务器上生成和维护，见上一节「部署」）
 README.md / AGENTS.md     本文 / 面向维护者的说明
 ```
 

@@ -73,10 +73,8 @@ src/                 后端全部源码，16 个模块（见下）
 templates/           Jinja2 模板（前端未改，minijinja 渲染）
 static/              样式 / 脚本 / 图标 sprite / 背景图 / 头像 / favicon
 uploads/             站长上传的附件（不进版本库）
-Dockerfile           多阶段构建：rust:1-bookworm 编译 → debian:bookworm-slim 运行
-.dockerignore        构建上下文排除项（target / uploads / blog.db / .secret_key / *.py …）
-update.sh            服务器同步 + 构建 + 备份 blog.db + 重建容器（旧的改名 -prev 留作回滚）
-                     + 双端口健康检查（公网 /、管理端 /manage）
+（update.sh / Dockerfile / .dockerignore **不在仓库里**：它们是这台服务器的部署脚手架，
+   被 .gitignore 挡住，只存在于服务器的仓库目录下。镜像的 Dockerfile 由 update.sh 现生成。）
 README.md            面向使用者的说明（运行方式、双端口、功能、部署、数据、安全）
 AGENTS.md            本文件：面向维护者的结构说明与约定
 ```
@@ -306,7 +304,7 @@ note.svg           草稿箱空状态插画（note-dark.svg 暗色蓝色版）�
     模板是**每次请求读文件**的（自定义 minijinja loader，顺带把 CRLF/CR 归一成 LF，保持与 Flask 版逐字节一致），
     改 `.html` 不用重启；改 `.rs` 必须重新编译，没有任何自动重载。
 12. **入库的边界**：`blog.db` / `.secret_key` / `On_server/` / `uploads/` / `*.bak-*` / `target/` /
-    `__pycache__/` 都被 `.gitignore` 忽略，**不要 `git add -f`**。数据库结构变更：改 `src/db.rs` 的 `SCHEMA`，
+    以及部署脚手架（`update.sh` / `Dockerfile` / `.dockerignore`）都被 `.gitignore` 忽略，**不要 `git add -f`**。数据库结构变更：改 `src/db.rs` 的 `SCHEMA`，
     并用 `init()` 里的 `add_column_if_missing` 给老库补列；Rust 版没有迁移框架，也没有需要保持同步的
     Python 建表语句。
 13. **`:::charge` 的解锁凭证必须签名**（`session::charge_sig()` / `grant_charge()` / `charge_unlocked()`，
@@ -355,7 +353,7 @@ note.svg           草稿箱空状态插画（note-dark.svg 暗色蓝色版）�
 | 改评论 IP 显示 / 归属地 | `src/util.rs` 的 `mask_ip()` / `ip_of()`、`src/geo.rs` 的 `lookup()`、`src/pages.rs` 的 `thread_comments(owner)` + `templates/article.html` 的 `.cmt-ip`；归属地走 pconline（中文省市 + 运营商），备用 ip-api（运营商是英文） |
 | 改 `:::charge` 的解锁规则 | `src/session.rs` 的 `charge_unlocked()` / `grant_charge()` + `src/pages.rs` 的 `charge_unlocked_in_db()` + `md::render(ctx)` 的 `MdCtx.charge` |
 | 改错误页 / 413 兜底 | `src/state.rs` 的 `AppError`、`templates/error.html`、`src/web.rs` 的 `too_large()` 与 `DefaultBodyLimit` |
-| 改部署 / 端口 | `src/config.rs`、`src/main.rs`、`Dockerfile`、`update.sh`（三者端口要一起看：镜像 `EXPOSE` / `ENV` 与脚本的 `-p`） |
+| 改部署 / 端口 | `src/config.rs`、`src/main.rs`，加上服务器上那份 `update.sh` 里现生成的 Dockerfile（端口要一起看：镜像 `EXPOSE` / `ENV` 与脚本的 `-p`） |
 
 ## 7. 测试与改动检查清单
 
