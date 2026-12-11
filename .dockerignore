@@ -9,8 +9,6 @@ On_server
 luogu-saver
 yingaobichibang
 _sync_tmp
-__pycache__
-*.py
 *.bak-*
 *.log
 _*

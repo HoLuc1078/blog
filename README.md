@@ -187,7 +187,7 @@ PROXY= ./update.sh               # 本次 git 不走代理
 
 - 数据是单文件 SQLite（`blog.db`）。启动时按 `src/db.rs` 的 `SCHEMA` 幂等建表，并给老库补上后来加的列（`articles.problem_url`、`comments.ip_geo`、`upload_parts.kind`），所以 **Flask 版的库可以直接拿来用**，不需要导出导入。升级前建议先备份：`cp blog.db blog.db.bak-$(date +%F)`。
 - `captchas.created_at` 兼容旧库里 REAL 类型的行；`uploads` 表为空时，打开 `/files` 会自动把 `uploads/` 目录里已有的文件补录进去。
-- 图标名对齐属于**一次性数据订正**，Rust 启动时不做。老库里若还有旧名字，手动改一下即可（历史脚本 `migrate.py` 依赖 Flask 版 `app.py`，只在还留着旧环境时才有意义）：
+- 图标名对齐属于**一次性数据订正**，Rust 启动时不做。老库里若还有旧名字，手动改一下即可（当年那个迁移脚本是 Python 的，已随 Flask 版一起删掉）：
   ```sql
   UPDATE articles SET icon='icon-taozi' WHERE icon='icon-peach';
   -- 其余指向已不存在图标的名字 / 空值，统一成默认图标：
@@ -250,12 +250,12 @@ geo.rs       IP 归属地（pconline 主源 + ip-api 兜底，GBK 解码，进�
 - 头像与附件上传都校验文件头魔数，上传只认扩展名白名单；附件只经 `/u/<路径>` 一个出口，非图片 / 音视频强制 `Content-Disposition: attachment`。
 - 评论走严格净化（站外图片改为点击后加载、链接强制 `rel`、类名收紧，且不内嵌第三方播放器）；评论 IP 对游客半隐藏，完整 IP 只出现在管理端页面（那些响应额外带 `Cache-Control: no-store, private`）。
 - `:::charge` 的解锁凭证是 `(文章 id, 评论 id)` 的 HMAC 签名 cookie —— cookie 明文存在客户端，不签名就等于谁都能自己编一条「我评论过」；渲染时还会回库确认那条评论确实还在。
-- CSP 的 `script-src` 用每请求一个 nonce 取代 `'unsafe-inline'`，站外资源（KaTeX）带 SRI 校验；`frame-src 'none'`、`media-src 'self'`（站内不再内嵌第三方播放器）；渲染入口会把用户输入里的私有区占位字符（U+E000~U+E009）剥掉 —— 那是渲染器的内部 token，留着能在属性位置造出 XSS。
+- CSP 的 `script-src` 用每请求一个 nonce 取代 `'unsafe-inline'`，站外资源 0 个（KaTeX 已本地化到 `static/vendor/katex/`）；`frame-src 'none'`、`media-src 'self'`（站内不再内嵌第三方播放器）；渲染入口会把用户输入里的私有区占位字符（U+E000~U+E009）剥掉 —— 那是渲染器的内部 token，留着能在属性位置造出 XSS。
 - 限流在进程内做（滑动窗口）：评论同浏览器 15 秒冷却 + 同 IP 10 分钟 20 次提交尝试（计数排在验证码校验**之前**，答错也算），验证码每浏览器 10 分钟 60 张。真实 IP 默认取 TCP 对端，只有 `TRUST_PROXY=1` 时才看 `X-Forwarded-For`。
 
 ## 和 Flask 版的关系
 
-- 现役实现就是 `src/*.rs`，构建与运行只依赖 Cargo；`app.py`、`md_math.py`、`theme.py`、`migrate.py`、`requirements.txt` 是**历史文件**，已被上面的模块取代，保留只为对照与一次性数据订正，不参与构建，也不需要再装 Python 依赖。
+- 现役实现就是 `src/*.rs`，构建与运行只依赖 Cargo。Flask 版的 `app.py`、`md_math.py`、`theme.py`、`migrate.py`、`requirements.txt` **已全部删除**，仓库里不再有任何 Python 代码，也不需要再装 Python 依赖；想对照旧实现只能翻 git 历史（`3249cc1` 及更早的提交）。
 - 对齐程度：模板逐字节可比（`templates/` 的 CRLF 会归一成 LF，minijinja 多转义的 `&#x2f;` 会还原成 `/`）；时间格式、CSV 字段、验证码表 `captchas`、解锁 cookie `petal_unlock` 的名字与语义都没变。
 - 有意为之的差异：
   - `/admin` 不再是「设口令 / 输口令」页面，而是 302 到 `/manage`；会话里也不再有 `owner`，站长身份 = 你连的是哪个端口。

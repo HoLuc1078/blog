@@ -122,7 +122,7 @@ md.rs         Markdown + LaTeX 渲染管线：token 保护 → 容器 → 块级
               cute-table / 代码行号 → sanitize 白名单 → 回填 → 标题锚点；
               对外只有 render / render_comment / outline / plain_excerpt /
               title_html / title_text。
-theme.rs      image crate 复刻 theme.py：96px 缩略、24 色相桶、11 个 CSS 变量。
+theme.rs      image crate 取主色：96px 缩略、24 色相桶、11 个 CSS 变量。
 geo.rs        IP 归属地：pconline 主源（GBK）+ ip-api 兜底，成功缓存 6h / 失败 10min，
               最多 2000 条；内网直接「内网」。
 util.rs       常量（各类长度上限、限流窗口、分片大小、上传白名单）、时间（now_str /
@@ -203,19 +203,6 @@ note.svg           草稿箱空状态插画（note-dark.svg 暗色蓝色版）�
 **刻意放在 static/ 之外**：静态目录会被按扩展名猜 MIME 直接内联，放外面才能统一走 `/u/<路径>` 这个受控出口
 （普通附件强制下载，支持 `Range`，缓存一年 `immutable`）。
 
-### 历史文件（Flask 版遗留，**不是现役代码**）
-
-```
-app.py           旧后端（路由 / 口令 / 验证码 / 限流 / 安全头）→ 已由 src/*.rs 取代
-md_math.py       旧渲染管线 → 已由 src/md.rs 取代
-theme.py         旧取色脚本 → 已由 src/theme.rs 取代
-migrate.py       一次性数据迁移（图标名对齐、清账号系统残留）；依赖 app.py，仅作对照
-requirements.txt Flask / Markdown / Pillow 依赖清单；Rust 版不需要
-gen_bg.py / recover_db.py   旧环境的临时工具（生成背景图 / 从备份恢复库）
-```
-
-这些文件不参与构建、不参与运行，删不删都不影响 Rust 版；新逻辑**一律写进 `src/`**，不要往这里加。
-
 ## 4. 数据模型（`src/db.rs` 的 `SCHEMA`，启动时幂等建表 + 补列）
 
 - **articles**：`id` / `title` / `summary` / `content_md` / `tags`（CSV，最多 12 个、每个 ≤20 字）/
@@ -245,7 +232,7 @@ gen_bg.py / recover_db.py   旧环境的临时工具（生成背景图 / 从备�
 - **无新表**：`:::charge` 的解锁状态不落库，走签名 cookie `petal_unlock`（见第 5 节第 13 条）。
 - **并发**：全站一个 `Connection`，包在 `parking_lot::Mutex` 里，`busy_timeout` 5 秒；两个 listener 共用同一个 `Db`。
 - **迁移**：`SCHEMA` 是 `CREATE TABLE IF NOT EXISTS` + `init()` 里的补列，**加表 / 加索引用它就够了**；
-  改数据（图标名对齐之类）Rust 启动时不做，需要时手动 SQL 或跑旧的 `migrate.py`（依赖 Flask 版环境）。
+  改数据（图标名对齐之类）Rust 启动时不做，需要时手动 SQL。
 
 ## 5. 关键约定（改代码前先看）
 
