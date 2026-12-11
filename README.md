@@ -55,7 +55,7 @@ ${env:ADMIN_HOST="127.0.0.1"}; cargo run --release   # PowerShell
 ## 功能
 
 - **界面**：毛玻璃樱花粉、全站直角面板与虚线分隔，顶栏三档切换「浅色 / 护眼 / 暗黑」（护眼档带强度滑块）；`static/js/petals.js` 提供花瓣粒子 canvas。
-- **正文**：`src/md.rs` 按洛谷格式手册实现 CommonMark + GFM + 洛谷 directive（折叠框、`:::align`、题记、三线表、代码行号与区间高亮等）和 KaTeX 公式，输出经 HTML 白名单净化；KaTeX 资源走 CDN（带 `integrity` SRI 校验，CDN 被投毒时浏览器直接不执行）。
+- **正文**：`src/md.rs` 按洛谷格式手册实现 CommonMark + GFM + 洛谷 directive（折叠框、`:::align`、题记、三线表、代码行号与区间高亮等）和 KaTeX 公式，输出经 HTML 白名单净化；KaTeX 资源放在本站 `static/vendor/katex/`（0.16.11，含 20 个 woff2 字体，不再依赖 CDN —— 国内首屏曾要等 1-3 秒）。
 - **本站扩展语法**：
   - `~luogu+P1001` / `~luoguP1001` —— 洛谷题号自动变成题目链接（`CF1999A`、`AT_abc001_a` 这类带字母前缀的也认），**文章标题里也能用**。
   - `~[标题](地址)` —— 渲染成外链卡片（带「点击观看 / 点击阅读」按钮）。**不再内嵌视频或 iframe**：传上来的视频 / 音频会用 `*[]()` 文件卡片给出，点了下载或在新标签打开。
@@ -127,7 +127,9 @@ docker run -d --name blog --restart unless-stopped \
 
 ### 3. update.sh（本项目的实际部署方式）
 
-`update.sh` = `git fetch` + `reset --hard` → **在宿主机上** `cargo build --release` → 用 `Dockerfile.runtime` 把二进制打进 `debian:bookworm-slim` → 重建容器 → 对两个端口各做一次 `GET /` 健康检查（30 次 ×1s，失败会打印 `docker logs --tail 30`）。
+`update.sh` = `git fetch` + `reset --hard` → **在宿主机上** `cargo build --release` → 用 `Dockerfile.runtime` 把二进制打进 `debian:bookworm-slim` → 停旧容器、**备份 `blog.db`**（`blog.db.bak-<时间戳>`，默认留 10 份，装了 `sqlite3` 还会跑一遍 `PRAGMA integrity_check`）→ 重建容器 → 健康检查（公网 `GET /`、管理端 `GET /manage`，30 次 ×1s，失败打印 `docker logs --tail 30` 和回滚命令）。
+
+每次更新都留两条后路：新镜像同时打 `:latest` 和 `:<时间戳>`；旧容器不删，改名成 `<容器名>-prev`。回滚：`docker rm -f blog && docker rename blog-prev blog && docker start blog`。
 
 为什么不在镜像里编译：服务器访问 crates.io 只有几十 KB/s，拉 `rust:1-bookworm`（约 1.7GB）再编一遍要十几分钟、还多占一份 `target/`。宿主机已经装了 Rust（`rustup`，并在 `~/.cargo/config.toml` 里换成 USTC 镜像），编完只把 15MB 的二进制装进运行时镜像，重建通常十几秒。
 
@@ -153,10 +155,14 @@ PROXY= ./update.sh               # 本次 git 不走代理
 | `IMAGE` | `petal-blog:latest` | 镜像 tag |
 | `APP_PORT` | `8848` | 宿主机上的公网端口 |
 | `ADMIN_PORT` | `57773` | 宿主机上的管理端口 |
+| `ADMIN_BIND` | `0.0.0.0` | 管理端口绑哪个地址；设 `127.0.0.1` 就只给本机（走 SSH 隧道） |
+| `DB_BACKUP` | `1` | 重启前备份 `blog.db`；`0` = 不备份 |
+| `BACKUP_KEEP` | `10` | 保留最近几份 `blog.db.bak-*` |
+| `PRUNE` | `0` | `1` = 重建完顺手 `docker image prune -f` |
 
 注意：
 
-- `update.sh` 把两个端口都发布在 `0.0.0.0`（`-p "$APP_PORT:8848" -p "$ADMIN_PORT:57773"`）。**务必用防火墙挡住 `ADMIN_PORT`**，或者把那条 `-p` 改成 `-p 127.0.0.1:$ADMIN_PORT:57773`。
+- 默认把两个端口都发布在 `0.0.0.0`（`-p "$APP_PORT:8848" -p "$ADMIN_BIND:$ADMIN_PORT:57773"`）。**务必用防火墙挡住 `ADMIN_PORT`**，或者 `ADMIN_BIND=127.0.0.1 ./update.sh` 让管理端只绑本机，再用 `ssh -L 57773:127.0.0.1:57773 user@server` 连进去。
 - `git reset --hard` 会丢弃本地对**已跟踪文件**的改动（未跟踪的 `blog.db` / `.secret_key` / `uploads/` / `target/` 不受影响）。
 - 容器名沿用 `blog`，数据目录仍挂 `/var/blog` 到 `/app`。**1Panel 里那个 python 运行时「blog」应用不要在面板上启动 / 升级**：它的 compose 模板会拉起 `python:3.12.12` 并抢占 8848。确认新站稳定后可以直接把那个应用条目删掉，以后的更新全走 `update.sh`。
 

@@ -36,6 +36,28 @@ fn main() {
 }
 
 async fn async_main() {
+    // 只做参数识别：--version / -V 打印版本就退出，不碰数据库、不占端口。
+    // update.sh 之类脚本用它确认二进制能跑（否则会被当成正常启动，去抢 8848）。
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--version" | "-V" | "-v" => {
+                println!("petal-blog {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            "--help" | "-h" => {
+                println!("petal-blog {}", env!("CARGO_PKG_VERSION"));
+                println!("用法：petal-blog        （用环境变量配置，见 README）");
+                println!("      petal-blog --version");
+                return;
+            }
+            other => {
+                eprintln!("未知参数：{other}（试试 --help）");
+                std::process::exit(2);
+            }
+        }
+    }
+
     let cfg = Arc::new(config::Config::load());
     let db = match db::open(&cfg.db_path) {
         Ok(d) => d,

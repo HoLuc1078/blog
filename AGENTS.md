@@ -75,7 +75,8 @@ static/              样式 / 脚本 / 图标 sprite / 背景图 / 头像 / favi
 uploads/             站长上传的附件（不进版本库）
 Dockerfile           多阶段构建：rust:1-bookworm 编译 → debian:bookworm-slim 运行
 .dockerignore        构建上下文排除项（target / uploads / blog.db / .secret_key / *.py …）
-update.sh            服务器同步 + 构建 + 重建容器 + 双端口健康检查
+update.sh            服务器同步 + 构建 + 备份 blog.db + 重建容器（旧的改名 -prev 留作回滚）
+                     + 双端口健康检查（公网 /、管理端 /manage）
 README.md            面向使用者的说明（运行方式、双端口、功能、部署、数据、安全）
 AGENTS.md            本文件：面向维护者的结构说明与约定
 ```
@@ -304,8 +305,10 @@ gen_bg.py / recover_db.py   旧环境的临时工具（生成背景图 / 从备�
 10. **CSP 收紧**（`src/web.rs` 的 `CSP` 常量，`security_headers` 每请求按 nonce 替换）：外链只放行 `cdn.jsdelivr.net`，
     `connect-src 'self'`。`script-src` **没有 `'unsafe-inline'`**：页首那段「先写主题再加载 CSS」的内联脚本靠
     **每请求一个 nonce** 放行（`session_mw` 里 `nonce = random_hex(12)`；模板里写 `nonce="{{ csp_nonce() }}"`）——
-    **新加内联 `<script>` 忘了写 nonce 会被浏览器静默拦掉**。站外资源一律带 `integrity`（SRI）+
-    `crossorigin="anonymous"`，见 `base.html` / `editor.html` 的 KaTeX。
+    **新加内联 `<script>` 忘了写 nonce 会被浏览器静默拦掉**。KaTeX 已改为本站资源
+    （`static/vendor/katex/`，见 `base.html` / `editor.html`），所以现在站外资源是 0 个；
+    如果以后再引 CDN，一律带 `integrity`（SRI）+ `crossorigin="anonymous"`，并同步 `CSP`。
+    `CSP` 里的 `cdn.jsdelivr.net` 可以留着（KaTeX 迁走后再没用到）。
     `frame-src 'none'`、`media-src 'self'`：站内已不再内嵌 B 站 / YouTube / `<video>`，别再为嵌入播放器放开这两条。
     `style-src` 仍保留 `'unsafe-inline'`（模板里大量 `style="…"` 属性 + `theme_css()` 的 `<style>` 块，nonce 管不到属性）。
     新增外部资源必须同步改 CSP，否则会被浏览器拦掉。`is_https` 只在 `TRUST_PROXY=1` 时看 `X-Forwarded-Proto`，
