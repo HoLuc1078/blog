@@ -71,9 +71,11 @@
       <form method="post" action="/a/{{ post.id }}/comment" class="cmt-form" id="cmtForm">
         <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
         <input type="hidden" name="parent_id" id="cmtParent" value="{{ cmt_parent or 0 }}">
+        {# 验证码 token 跟表单走：每张表单独立，多开标签页 / 浏览器预渲染都不会互相顶掉 #}
+        <input type="hidden" name="captcha_token" id="captchaToken" value="{{ captcha_token }}">
         {% if cerr %}
         <div class="cmt-err">
-          {% if cerr == 'captcha' %}验证码不正确
+          {% if cerr == 'captcha' %}验证码不正确（评论内容还在，按新图重填一次就行）
           {% elif cerr == 'name' %}名字不合法
           {% elif cerr == 'content' %}评论内容为空
           {% elif cerr == 'slow' %}发言太快，稍后再试
@@ -89,10 +91,12 @@
                  placeholder="名字" value="{{ cmt_name }}" autocomplete="nickname">
           <input type="text" name="captcha" class="cmt-captcha" maxlength="6" required
                  placeholder="验证码" autocomplete="off" spellcheck="false">
-          <img class="captcha-img" id="captchaImg" src="/captcha.png" alt="图形验证码"
-               title="换一张">
+          <img class="captcha-img" id="captchaImg" src="/captcha.png?t={{ captcha_token }}"
+               alt="图形验证码" title="看不清？点一下换一张">
+          <button type="button" class="captcha-refresh" id="captchaRefresh">换一张</button>
         </div>
-        <textarea name="content" rows="3" maxlength="5000" required placeholder="评论"></textarea>
+        <textarea name="content" rows="3" maxlength="5000" required
+                  placeholder="评论">{{ cmt_content }}</textarea>
         <div class="cmt-actions">
           <button class="btn btn-primary" type="submit" id="cmtSubmit">发表评论</button>
         </div>

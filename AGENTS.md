@@ -148,6 +148,9 @@ uploads/             站长上传的附件（YYYY/MM/<原文件名>.<ext>，**�
 - **upload_parts**：`id` / `name` / `ext` / `size` / `total` / `received` / `created_at` / `updated_at`。
   分片上传的会话表：`id` 就是前端拿到的 uid（24 位 hex），`received` 是逗号分隔的已收片号；
   分片本体在 `uploads/.parts/<uid>/<片号>.part`，超过 `PART_TTL`（3 天）的会话由 `_gc_parts()` 清掉。
+- **captchas**：`token`（主键，随机不透明串）/ `code`（答案，只在服务端）/ `tries`（已答错次数）/
+  `created_at`（Unix 秒）。每渲染一次文章页发一行，图片接口按 `?t=<token>` 画；过期行在
+  `captcha_issue()` 里顺手清掉，不需要单独跑迁移。
 - **无新表**：`:::charge` 的解锁状态不落库，走签名 cookie `petal_unlock`（见第 5 节第 13 条）。
 - **site_cfg**：键值表。站点标题 / 副标题 / 页脚 / 昵称 / 简介 / 联系方式 JSON（`author_contacts`）/ 友链 JSON（`author_links`）/
   `contacts_split`（旧 author_links 拆到联系方式的一次性标记）/ `owner_pass_hash`（站长口令哈希）。
@@ -181,12 +184,20 @@ uploads/             站长上传的附件（YYYY/MM/<原文件名>.<ext>，**�
    先调 `_required_owner()`：页面未解锁跳 `/admin`，接口返回 403 JSON。
 7. **所有 POST 都要 CSRF 令牌**：`_csrf_protect` 是全局 before_request，表单放隐藏域
    `_csrf`，fetch 放 `X-CSRF-Token` 头（`csrf_token()` 在模板里可取）。新加表单别忘了。
-8. **验证码答案只存服务端**：会话里只放不透明 token（`captcha_issue()`），答案在 `_CAPTCHA` 字典里，
-   一次性、5 分钟过期。**别把答案写进 session** —— Flask 的会话是签名不加密的 Cookie。
+8. **验证码「一张表单一个 token」，答案只在服务端**：`captcha_issue()` 往 `captchas` 表里
+   存答案（token / code / tries / created_at），只把不透明 token 交给页面：隐藏域
+   `captcha_token` + 图片 URL `/captcha.png?t=<token>`；`captcha_ok(token, value)` 按 token 查。
+   **别再把 token 塞进 session**：会话里只能存「当前那一张」，同一浏览器多开一个文章页、
+   浏览器预渲染 / 后台刷新就会把手里这张顶掉 —— 屏幕上是旧图、服务端已是新答案，怎么输都
+   「验证码不正确」（这个 bug 就是这么来的）。答案落库还顺带解决进程重启把待填的图作废。
+   有效期 1 小时、同一 token 最多试 `CAPTCHA_MAX_TRIES`（5）次、答对即删，**答错不立刻作废**
+   （手滑重打同一张图就行）。`/api/captcha` 是「换一张」：发新 token，前端必须同时更新
+   隐藏域和 `<img>`，只换图不换 token 等于把人往坑里推。
 9. **限流**：`rate_ok()` 进程内滑动窗口。评论同浏览器 15 秒冷却、同 IP 10 分钟 20 次
    **提交尝试**（`rate_ok("cmt", …)` 必须排在 `captcha_ok()` **前面**：验证码是「答对才通过」，
-   把限流放它后面，答错的请求一条都不计数，等于没限流）；`/captcha.png` 同 IP 10 分钟 60 张
-   （未认证 + PIL 逐像素画图，超了返回 429，且不覆盖会话里已领到的那张）；
+   把限流放它后面，答错的请求一条都不计数，等于没限流）；`/captcha.png` 与 `/api/captcha`
+   共用「每浏览器 10 分钟 60 张」的额度（`_browser_id()`，不按 IP —— 挂在反代 / 隧道后面时
+   服务端看到的来源 IP 是全站同一个内网地址，按 IP 限流等于全站共用一个额度）；
    解锁口令同 IP 10 分钟 8 次。真实 IP 由 `ip_of()` 决定，默认**不信任** `X-Forwarded-For`。
 10. **CSP 收紧**（`app.py` 的 `CSP` 常量）：外链只放行 `cdn.jsdelivr.net`，`connect-src 'self'`。
     `script-src` **没有 `'unsafe-inline'`**：页首那段「先写主题再加载 CSS」的内联脚本靠
@@ -251,7 +262,7 @@ uploads/             站长上传的附件（YYYY/MM/<原文件名>.<ext>，**�
 - [ ] `DEBUG=1 python app.py` 才开调试（出错页显示堆栈）；默认启动不带调试。
 - [ ] 首页：文章列表、过滤三连（**「不显示不安全」默认勾选**）、标签 chips、翻页、**每页篇数手输**（输 1 / 6 / 200 / 999 / 清空 / 非数字）都正常。
 - [ ] 未解锁时访问 `/write`、`/drafts`，游客访问草稿链接 → 行为分别是跳 `/admin`、404。
-- [ ] 发文 / 改文 / 存草稿 / 发布草稿 / 删除；评论 + 回复 + 删除 + 验证码。
+- [ ] 发文 / 改文 / 存草稿 / 发布草稿 / 删除；评论 + 回复 + 删除 + 验证码（**故意输错验证码：名字和正文必须原样还在，只换一张图**；再开一个文章页，两边各填各的验证码都能过）。
 - [ ] 扩展语法：`~luogu+P1001` / `~luoguP1001` 出题目链接（标题里也出）；题解文章填了原题链接（或标题写了题号）时文章顶部有「原题传送门」；`~[标题](任意地址)` 只出外链卡片（**不再内嵌视频 / iframe**）；`*[文件名](地址)` 点得动。
 - [ ] 标题 `#` 锚点：正文里每个标题都有 hover 才显示的 `#`，点了 URL 带上 `#h-…`；两篇以上标题的文章页顶部有目录。
 - [ ] 时间：新建文章显示「创建于」，文章页**没有**「修改于」；去编辑页改完点发布，才出现「修改于」。

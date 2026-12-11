@@ -447,9 +447,15 @@ form.inline-form { display: inline-block; margin: 0; }
 .cmt-name { flex: 0 1 200px; }
 .cmt-captcha { flex: 0 1 120px; letter-spacing: 2px; }
 .captcha-img {
-  width: 136px; height: 46px; cursor: pointer; border: 1px solid var(--border);
-  background: #fff; flex-shrink: 0;
+  width: 160px; height: 52px; cursor: pointer; border: 1px solid var(--border);
+  background: #fff; flex-shrink: 0; image-rendering: auto;
 }
+.captcha-refresh {
+  background: none; border: none; padding: 0 2px; cursor: pointer;
+  color: var(--accent-deep); font-size: 12px; text-decoration: underline;
+  text-underline-offset: 2px; flex: 0 0 auto;
+}
+.captcha-refresh:hover { color: var(--accent); }
 .cmt-err {
   background: #ffe9ef; border: 1px solid rgba(224, 82, 111, 0.4);
   color: #c04a68; border-radius: var(--r-xs); padding: 8px 12px; font-size: 13px;
@@ -1080,7 +1086,7 @@ body.editor-page { overflow: hidden; }
   .top-actions .btn { padding: 6px 10px; font-size: 13px; }
   .btn-primary .icon { display: none; }
   .cmt-name, .cmt-captcha { flex: 1 1 120px; }
-  .captcha-img { width: 120px; height: 42px; }
+  .captcha-img { width: 140px; height: 46px; }
 }
 
 /* ============================================================

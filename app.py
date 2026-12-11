@@ -28,6 +28,7 @@ import shutil
 import sqlite3
 import threading
 import time
+import unicodedata
 from datetime import datetime, timedelta, timezone
 import urllib.request
 from urllib.parse import quote, unquote
@@ -85,9 +86,13 @@ MIN_OWNER_PASS = 6
 MAX_OWNER_PASS = 72
 
 # 图形验证码
-CAPTCHA_TTL = 5 * 60
+# 一张图的有效期给足 1 小时：很多人是先读文章、隔一阵才留言，5 分钟太短，
+# 页面还开着、图还在，答案却已经过期了，输对了也只会得到「验证码不正确」。
+CAPTCHA_TTL = 60 * 60
+CAPTCHA_MAX_TRIES = 5          # 同一个 token 最多试 5 次，之后必须换一张
 CAPTCHA_LEN = 4
-CAPTCHA_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"   # 去掉易混的 0/O/1/I/L
+# 去掉易混字符：0/O、1/I/L 之外，B/8、G/6、S/5、Z/2 在噪点 + 旋转下也常被看错。
+CAPTCHA_ALPHABET = "ACDEFHJKMNPRTUVWXY23456789"
 COMMENT_COOLDOWN = 15          # 同一浏览器两次评论间隔（秒）
 COMMENT_RATE = (20, 600)       # 同一 IP：10 分钟最多 20 次提交尝试（验证码答错也计数）
 UNLOCK_RATE = (8, 600)         # 同一 IP：10 分钟最多 8 次口令尝试
@@ -195,6 +200,13 @@ CREATE TABLE IF NOT EXISTS upload_parts (
     updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_upload_parts_updated ON upload_parts(updated_at);
+CREATE TABLE IF NOT EXISTS captchas (
+    token       TEXT PRIMARY KEY,                -- 随机不透明 token（只出现在页面 / 图片 URL 里）
+    code        TEXT NOT NULL,                   -- 真正的答案：永远留在服务端
+    tries       INTEGER NOT NULL DEFAULT 0,      -- 这个 token 已经被答错的次数
+    created_at  REAL NOT NULL                    -- Unix 时间戳（秒），方便算过期
+);
+CREATE INDEX IF NOT EXISTS idx_captchas_created ON captchas(created_at);
 CREATE TABLE IF NOT EXISTS site_cfg (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
@@ -1014,70 +1026,98 @@ def captcha_code():
 # 验证码答案必须留在服务端。Flask 的会话是「签名但**不加密**」的 Cookie，
 # 把答案写进 session 等于把答案随响应一起发给客户端（base64 一解就出来），
 # 机器人可以直接读自己的 Cookie 拿到答案，验证码形同虚设。
-_CAPTCHA = {}                 # token -> (code, ts)
-_CAPTCHA_LOCK = threading.Lock()
-_CAPTCHA_MAX = 20_000
+#
+# token 也不放 session：会话里只能存「当前那一张」，同一浏览器再开一个文章页
+# （或浏览器预渲染 / 后台刷新）就会把手里这张顶掉 —— 屏幕上还是旧图，答案却
+# 已经换成新图的了，怎么输都「验证码不正确」。现在 token 是**每张表单一个**，
+# 随表单一起提交，多开几个标签页互不影响；答案落库，进程重启也不会把正在
+# 填的那张变成废票。
+def _normalize_captcha(value):
+    """全角转半角、去所有空白、转大写：中文输入法下的「Ｃ Ｗ Ｃ Ｔ」也认。"""
+    v = unicodedata.normalize("NFKC", value or "")
+    return re.sub(r"\s+", "", v).upper()
 
 
-def captcha_issue(code):
-    """存下答案，返回一个不透明 token（放进会话不会泄露答案）。"""
-    now = time.time()
+def captcha_issue():
+    """发一张新验证码：答案落库，返回不透明 token（页面/图片 URL 里只出现 token）。"""
     token = secrets.token_urlsafe(18)
-    with _CAPTCHA_LOCK:
-        stale = [k for k, (_, ts) in _CAPTCHA.items() if now - ts > CAPTCHA_TTL]
-        for k in stale:
-            _CAPTCHA.pop(k, None)
-        if len(_CAPTCHA) >= _CAPTCHA_MAX:      # 兜底：挤掉最旧的一批
-            for k in sorted(_CAPTCHA, key=lambda k: _CAPTCHA[k][1])[:_CAPTCHA_MAX // 4]:
-                _CAPTCHA.pop(k, None)
-        _CAPTCHA[token] = (code, now)
+    now = time.time()
+    db = get_db()
+    db.execute("DELETE FROM captchas WHERE created_at < ?", (now - CAPTCHA_TTL,))
+    db.execute("INSERT OR REPLACE INTO captchas(token, code, tries, created_at) "
+               "VALUES(?,?,?,?)", (token, captcha_code(), 0, now))
+    db.commit()
     return token
 
 
-def captcha_png(text, w=136, h=46):
-    """生成带噪点的验证码图片（bytes）。"""
+def captcha_code_of(token):
+    """按 token 取答案（只给 /captcha.png 画图用）；不存在 / 过期返回 None。"""
+    token = (token or "").strip()
+    if not token:
+        return None
+    db = get_db()
+    row = db.execute("SELECT code, created_at FROM captchas WHERE token=?",
+                     (token,)).fetchone()
+    if not row:
+        return None
+    if time.time() - row["created_at"] > CAPTCHA_TTL:
+        db.execute("DELETE FROM captchas WHERE token=?", (token,))
+        db.commit()
+        return None
+    return row["code"]
+
+
+def captcha_png(text, w=160, h=52):
+    """生成带噪点的验证码图片（bytes）。
+
+    字符以前是随机转 ±28°、按 (w-18)/4 排布再叠噪点，最后一个字经常顶到
+    右边缘被裁掉（C 看成 O、3 看成 8 都是这么来的）。现在：字号更大、
+    转角收在 ±15°、每个字的落点都夹在画布内，噪点照旧但不再压字。
+    """
     from PIL import Image, ImageDraw, ImageFilter
 
-    bg = (random.randint(246, 253), random.randint(242, 250), random.randint(246, 253))
+    bg = (random.randint(248, 254), random.randint(244, 251), random.randint(248, 254))
     img = Image.new("RGB", (w, h), bg)
     d = ImageDraw.Draw(img)
 
     # 背景噪点
-    for _ in range(w * h // 22):
+    for _ in range(w * h // 26):
         x, y = random.randint(0, w - 1), random.randint(0, h - 1)
-        v = random.randint(150, 225)
-        d.point((x, y), fill=(v, random.randint(120, 200), random.randint(150, 220)))
+        v = random.randint(160, 228)
+        d.point((x, y), fill=(v, random.randint(130, 205), random.randint(160, 225)))
 
-    # 干扰线 / 干扰弧
-    for _ in range(random.randint(4, 6)):
+    # 干扰线 / 干扰弧（比正文颜色浅一档，别把笔画盖掉）
+    for _ in range(random.randint(3, 5)):
         d.line(
             [(random.randint(0, w), random.randint(0, h)),
              (random.randint(0, w), random.randint(0, h))],
-            fill=(random.randint(120, 210), random.randint(120, 200), random.randint(140, 215)),
+            fill=(random.randint(150, 215), random.randint(150, 210), random.randint(165, 225)),
             width=1,
         )
-    for _ in range(3):
+    for _ in range(2):
         x, y = random.randint(0, w), random.randint(0, h)
-        d.arc([x - 26, y - 16, x + 26, y + 16], random.randint(0, 180),
-              random.randint(180, 360), fill=(random.randint(150, 220),) * 3, width=1)
+        d.arc([x - 24, y - 15, x + 24, y + 15], random.randint(0, 180),
+              random.randint(180, 360), fill=(random.randint(170, 225),) * 3, width=1)
 
-    # 单个字符：随机颜色、位移、旋转
-    font = _captcha_font(random.choice((25, 27, 29)))
-    step = (w - 18) / CAPTCHA_LEN
+    # 单个字符：随机颜色、轻微位移 / 旋转（不重叠、不裁边）
+    font = _captcha_font(random.choice((28, 30, 32)))
+    step = (w - 12) / CAPTCHA_LEN
     for i, ch in enumerate(text):
-        color = (random.randint(30, 110), random.randint(30, 110), random.randint(60, 150))
-        layer = Image.new("RGBA", (34, 40), (0, 0, 0, 0))
-        ImageDraw.Draw(layer).text((6, 4), ch, font=font, fill=color + (255,))
-        layer = layer.rotate(random.uniform(-28, 28), expand=True, resample=Image.BICUBIC)
-        px = int(6 + i * step + random.uniform(-2, 2))
-        py = int((h - layer.height) / 2 + random.uniform(-3, 3))
+        color = (random.randint(25, 100), random.randint(25, 100), random.randint(55, 140))
+        layer = Image.new("RGBA", (44, 46), (0, 0, 0, 0))
+        ImageDraw.Draw(layer).text((8, 2), ch, font=font, fill=color + (255,))
+        layer = layer.rotate(random.uniform(-15, 15), expand=True, resample=Image.BICUBIC)
+        px = int(6 + i * step + random.uniform(-1.5, 1.5))
+        px = max(2, min(w - layer.width - 2, px))
+        py = int((h - layer.height) / 2 + random.uniform(-2, 2))
+        py = max(1, min(h - layer.height - 1, py))
         img.paste(layer, (px, py), layer)
 
     # 前景噪点
     d = ImageDraw.Draw(img)
-    for _ in range(90):
+    for _ in range(70):
         x, y = random.randint(0, w - 1), random.randint(0, h - 1)
-        d.point((x, y), fill=(random.randint(60, 160),) * 3)
+        d.point((x, y), fill=(random.randint(70, 165),) * 3)
 
     img = img.filter(ImageFilter.SMOOTH)
     buf = io.BytesIO()
@@ -1085,17 +1125,35 @@ def captcha_png(text, w=136, h=46):
     return buf.getvalue()
 
 
+def _browser_id():
+    """给浏览器发一个随机 id（存签名会话）：限流按浏览器算，而不是按来源 IP。
+
+    本站挂在反向代理 / Cloudflare 隧道后面，所有访客在服务端看到的 IP 都是
+    同一个内网地址；按 IP 限流等于全站共用一个额度，别人多刷几次验证码图，
+    这边就 429 了（图都刷不出来，自然也没法评论）。
+    """
+    sid = session.get("sid")
+    if not sid:
+        sid = secrets.token_hex(8)
+        session["sid"] = sid
+    return sid
+
+
 @app.route("/captcha.png")
 def captcha_image():
-    # 这是唯一一个谁都调得动、又要跑 PIL 逐像素画图的接口，必须限流，而且放在最前面
-    # ——被限流时连图都不画。注意不覆盖会话里已有的 token：之前领到的那张仍然可用。
-    if not rate_ok("captcha", ip_of(), *CAPTCHA_RATE):
+    # 唯一一个谁都调得动、又要跑 PIL 逐像素画图的接口，必须限流，而且放在最前面。
+    # 图按 URL 里的 token 取，不写会话：同一浏览器开几个标签页各是各的，互不顶。
+    if not rate_ok("captcha", _browser_id(), *CAPTCHA_RATE):
         resp = make_response("验证码请求过于频繁，请稍后再试", 429)
         resp.headers["Content-Type"] = "text/plain; charset=utf-8"
         resp.headers["Retry-After"] = "60"
         return resp
-    code = captcha_code()
-    session["captcha"] = captcha_issue(code)
+    code = captcha_code_of(request.args.get("t"))
+    if not code:
+        resp = make_response("验证码已过期，请刷新页面重新获取", 410)
+        resp.headers["Content-Type"] = "text/plain; charset=utf-8"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
     resp = make_response(captcha_png(code))
     resp.headers["Content-Type"] = "image/png"
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
@@ -1103,19 +1161,53 @@ def captcha_image():
     return resp
 
 
-def captcha_ok(value):
-    """比对验证码：会话里只有 token，真正的答案从未离开服务端。"""
-    token = session.pop("captcha", None)
-    if not isinstance(token, str) or not token:
+@app.route("/api/captcha")
+def api_captcha():
+    """「换一张」：发新 token，前端同时更新隐藏域和 <img>。
+
+    注意不能只换图不换 token —— 那正是「图是新的、答案对不上」的经典错法。
+    """
+    if not rate_ok("captcha", _browser_id(), *CAPTCHA_RATE):
+        return jsonify(ok=False, error="换验证码太频繁，稍等一会儿再试"), 429
+    token = captcha_issue()
+    resp = jsonify(ok=True, token=token,
+                   url=url_for("captcha_image", t=token))
+    resp.headers["Cache-Control"] = "no-store"      # 别让 CDN / 浏览器缓存这个接口
+    return resp
+
+
+def captcha_ok(token, value):
+    """比对验证码：答案只在服务端（captchas 表），token 由表单带上来。
+
+    答错**不立刻作废**：手滑打错一个字母时，照着同一张图重打就行，不用换图；
+    但同一个 token 最多试 CAPTCHA_MAX_TRIES 次，防暴力猜。
+    """
+    token = (token or "").strip()
+    if not token:
         return False
-    with _CAPTCHA_LOCK:
-        rec = _CAPTCHA.pop(token, None)      # 一次性：取走即失效
-    if not rec:
+    db = get_db()
+    row = db.execute("SELECT code, tries, created_at FROM captchas WHERE token=?",
+                     (token,)).fetchone()
+    if not row:
         return False
-    code, ts = rec
-    if time.time() - ts > CAPTCHA_TTL:
+    now = time.time()
+    if now - row["created_at"] > CAPTCHA_TTL or row["tries"] >= CAPTCHA_MAX_TRIES:
+        db.execute("DELETE FROM captchas WHERE token=?", (token,))
+        db.commit()
         return False
-    return hmac.compare_digest((value or "").strip().upper(), code)
+    # 先 encode 再比：compare_digest 遇到非 ASCII 的 str 会直接抛 TypeError
+    if hmac.compare_digest(_normalize_captcha(value).encode("utf-8"),
+                           row["code"].encode("utf-8")):
+        db.execute("DELETE FROM captchas WHERE token=?", (token,))   # 答对即用掉
+        db.commit()
+        return True
+    tries = row["tries"] + 1
+    if tries >= CAPTCHA_MAX_TRIES:                                   # 试满就作废
+        db.execute("DELETE FROM captchas WHERE token=?", (token,))
+    else:
+        db.execute("UPDATE captchas SET tries=? WHERE token=?", (tries, token))
+    db.commit()
+    return False
 
 
 # ----------------------------------------------------------------------
@@ -1223,6 +1315,22 @@ def index():
 
 @app.route("/a/<int:aid>")
 def article(aid):
+    try:
+        cmt_parent = int(request.args.get("cp", 0) or 0)
+    except (TypeError, ValueError):
+        cmt_parent = 0
+    return _article_page(aid, cerr=request.args.get("cerr", ""),
+                         cmt_parent=cmt_parent)
+
+
+def _article_page(aid, cerr="", cmt_parent=0, prefill_name=None,
+                  prefill_content="", count_view=True):
+    """渲染文章页。
+
+    评论没提交成功时也走这里，把用户刚写的名字 / 正文原样回填进表单
+    （prefill_name=None 表示正常浏览，用 cookie 里记住的名字）。
+    每渲染一次发一张新验证码：token 跟表单走，多开标签页互不顶掉。
+    """
     db = get_db()
     row = db.execute("SELECT * FROM articles WHERE id=?", (aid,)).fetchone()
     if not row:
@@ -1243,7 +1351,8 @@ def article(aid):
     post["problem"] = (row["problem_url"] or "").strip() or (
         f"https://www.luogu.com.cn/problem/{pid}" if pid else "")
     post["problem_label"] = pid
-    if not draft:                        # 草稿不计阅读量
+    post["views"] = row["views"]
+    if not draft and count_view:         # 草稿不计阅读量；评论失败回渲也不重复计
         db.execute("UPDATE articles SET views=views+1 WHERE id=?", (aid,))
         db.commit()
         post["views"] = row["views"] + 1
@@ -1263,17 +1372,15 @@ def article(aid):
     if dirty:
         db.commit()
     comments = _thread_comments(crows, owner=owner_unlocked())
-    cerr = request.args.get("cerr", "")
-    try:
-        cmt_parent = int(request.args.get("cp", 0) or 0)
-    except (TypeError, ValueError):
-        cmt_parent = 0
     is_owner = owner_unlocked()
     resp = make_response(render_template(
         "article.html", post=post, body_html=body_html, outline=outline, comments=comments,
         can_edit=is_owner, cerr=cerr, cmt_parent=cmt_parent,
+        captcha_token=captcha_issue(),
         cmt_total=sum(1 + len(c["replies"]) for c in comments),
-        cmt_name=unquote(request.cookies.get("petal_name", "")),
+        cmt_name=(unquote(request.cookies.get("petal_name", ""))
+                  if prefill_name is None else prefill_name),
+        cmt_content=prefill_content or "",
     ))
     if is_owner:                 # 站长那份 HTML 里有完整 IP：别让浏览器 / 中间层留下副本
         resp.headers["Cache-Control"] = "no-store, private"
@@ -1585,6 +1692,33 @@ def api_manage_article(aid):
 # ----------------------------------------------------------------------
 # 评论：填名字 + 图形验证码，无需登录
 # ----------------------------------------------------------------------
+_COMMENT_ERR = {
+    "name": "名字不合法：不能为空、最多 20 字，也不能带 < > 或换行",
+    "content": "评论内容为空，或者太长了（最多 5000 字）",
+    "rate": "提交太频繁了，过几分钟再来",
+    "captcha": "验证码不正确，已经给你换了一张（评论内容还在）",
+    "slow": "发言太快，15 秒后再试",
+}
+
+
+def _comment_failed(aid, err, parent_id, name, content):
+    """评论没提交成功：名字和正文原样退回，别让人白打一遍。
+
+    - fetch（页面正常走的路径）：回 JSON，前端只换验证码，输入框一个字不动；
+    - 原生表单（没 JS）：直接重渲染文章页，把内容回填进 textarea。
+      不再「跳一下页面、内容全没了」。
+    """
+    if _wants_json():
+        token = captcha_issue()
+        return jsonify(ok=False, error=err,
+                       message=_COMMENT_ERR.get(err, "提交失败，请稍后再试"),
+                       captcha={"token": token,
+                                "url": url_for("captcha_image", t=token)}), 400
+    return _article_page(aid, cerr=err, cmt_parent=parent_id,
+                         prefill_name=name, prefill_content=content,
+                         count_view=False)
+
+
 @app.route("/a/<int:aid>/comment", methods=["POST"])
 def add_comment(aid):
     db = get_db()
@@ -1596,6 +1730,7 @@ def add_comment(aid):
     name = (request.form.get("name") or "").strip()
     content = (request.form.get("content") or "").strip()
     captcha = request.form.get("captcha") or ""
+    captcha_token = request.form.get("captcha_token") or ""
     client_ip = ip_of()                 # 限流和入库用同一个值
     try:
         parent_id = int(request.form.get("parent_id") or 0)
@@ -1606,11 +1741,6 @@ def add_comment(aid):
                         (parent_id, aid)).fetchone()
         if not ok:
             parent_id = 0
-    def back(err):
-        url = url_for("article", aid=aid, cerr=err)
-        if parent_id:
-            url += "&cp=%d" % parent_id
-        return redirect(url + "#comments")
 
     err = ""
     if not name or len(name) > MAX_NAME or re.search(r"[<>\r\n\t]", name):
@@ -1621,14 +1751,14 @@ def add_comment(aid):
     # 完全不限制尝试次数：答错的请求一条都不计数，刷验证码 / 爆破都是免费通道。
     elif not rate_ok("cmt", client_ip, *COMMENT_RATE):
         err = "rate"
-    elif not captcha_ok(captcha):
+    elif not captcha_ok(captcha_token, captcha):
         err = "captcha"
     else:
         last = session.get("last_cmt", 0)
         if time.time() - float(last) < COMMENT_COOLDOWN:
             err = "slow"
     if err:
-        return back(err)
+        return _comment_failed(aid, err, parent_id, name, content)
     cur = db.execute(
         "INSERT INTO comments(article_id, parent_id, author_name, ip, ip_geo, content) "
         "VALUES(?,?,?,?,?,?)",
@@ -1636,11 +1766,16 @@ def add_comment(aid):
     )
     db.commit()
     session["last_cmt"] = time.time()
-    resp = redirect(url_for("article", aid=aid) + "#comments")
+    cid = cur.lastrowid
+    if _wants_json():
+        resp = jsonify(ok=True, id=cid,
+                       redirect=url_for("article", aid=aid) + "#comments")
+    else:
+        resp = redirect(url_for("article", aid=aid) + "#comments")
     resp.set_cookie("petal_name", quote(name), max_age=30 * 24 * 3600,
                     samesite="Lax", httponly=False)
     # 评论成功 = 本页 :::charge 解锁（把 (文章, 评论) 签名后记进 cookie）
-    return _grant_charge(resp, aid, cur.lastrowid)
+    return _grant_charge(resp, aid, cid)
 
 
 @app.route("/a/<int:aid>/comment/<int:cid>/delete", methods=["POST"])

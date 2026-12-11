@@ -107,12 +107,92 @@
     }, true);
   }
 
-  /* ---------- 图形验证码：点击换一张 ---------- */
+  /* ---------- 图形验证码：换一张要同时换 token，不然图和答案就对不上了 ---------- */
+  function applyCaptcha(data) {
+    if (!data) return;
+    var img = $("#captchaImg");
+    var hidden = $("#captchaToken");
+    if (hidden && data.token) hidden.value = data.token;
+    if (img) {
+      if (data.url) img.src = data.url;
+      else if (data.token) img.src = "/captcha.png?t=" + encodeURIComponent(data.token);
+      if (data.token) img.setAttribute("data-token", data.token);
+    }
+  }
+  window.applyCaptcha = applyCaptcha;
+
+  function refreshCaptcha() {
+    var img = $("#captchaImg");
+    if (!img) return Promise.resolve();
+    return fetch("/api/captcha", {
+      credentials: "same-origin",
+      headers: { "Accept": "application/json" }
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; });
+    }).then(function (j) {
+      if (j && j.token) applyCaptcha(j);
+      else toast((j && j.error) || "换验证码失败，刷新页面试试", "err");
+    }).catch(function () { toast("换验证码失败，刷新页面试试", "err"); });
+  }
+  window.refreshCaptcha = refreshCaptcha;
+
   function bindCaptcha() {
     var img = $("#captchaImg");
     if (!img) return;
-    img.addEventListener("click", function () {
-      img.src = "/captcha.png?t=" + Date.now();
+    img.addEventListener("click", function () { refreshCaptcha(); });
+    var btn = $("#captchaRefresh");
+    if (btn) btn.addEventListener("click", function () { refreshCaptcha(); });
+    /* 页面开着太久（token 过期）或缓存里那张已经没了：自动换一张，别留个破图 */
+    var retried = false;
+    img.addEventListener("error", function () {
+      if (retried) return;
+      retried = true;
+      refreshCaptcha();
+    });
+  }
+
+  /* ---------- 评论提交：验证码错了只换验证码，名字和正文一个字都不动 ---------- */
+  function bindCommentSubmit() {
+    var form = $("#cmtForm");
+    if (!form || !window.fetch || !window.FormData) return;
+    var btn = $("#cmtSubmit");
+    var captchaInput = form.querySelector('input[name="captcha"]');
+    var busy = false;
+
+    function unlock() {
+      busy = false;
+      if (btn) btn.disabled = false;
+    }
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (busy) return;
+      busy = true;
+      if (btn) btn.disabled = true;
+
+      fetch(form.action, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "X-Requested-With": "XMLHttpRequest",
+          "Accept": "application/json"
+        },
+        body: new FormData(form)
+      }).then(function (res) {
+        return res.json().catch(function () { return {}; });
+      }).then(function (j) {
+        if (j && j.ok) {                      // 成功：跳回去看评论（cookie 已带上）
+          location.href = j.redirect || (location.pathname + "#comments");
+          return;
+        }
+        unlock();                             // 失败：表单原样留着，只换验证码
+        toast((j && (j.message || j.error)) || "提交失败，稍后再试", "err");
+        if (j && j.captcha) applyCaptcha(j.captcha);
+        if (captchaInput) { captchaInput.value = ""; captchaInput.focus(); }
+      }).catch(function () {
+        unlock();
+        toast("网络错误：评论内容还在，可以再点一次", "err");
+      });
     });
   }
 
@@ -457,6 +537,7 @@
     bindTheme();
     bindCare();
     bindCaptcha();
+    bindCommentSubmit();
     bindExternalImages();
     bindAuthorEditor();
     bindCommentReply();
