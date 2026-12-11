@@ -9,13 +9,12 @@
 <script nonce="{{ csp_nonce() }}">(function(){try{var d=document.documentElement;var t=localStorage.getItem("petal.theme")||"light";if(t!=="light"&&t!=="care"&&t!=="dark")t="light";d.setAttribute("data-theme",t);var c=parseInt(localStorage.getItem("petal.care")||"52",10);if(!(c>=10&&c<=85))c=52;d.style.setProperty("--care-strength",(c/100).toFixed(2));}catch(e){document.documentElement.setAttribute("data-theme","light");}})();</script>
 <link rel="stylesheet" href="/static/css/style.css?v={{ asset_v }}">
 <style>{{ theme_css() }}</style>
-<!-- 站外资源全部带 SRI：CDN 被投毒 / 链路上被换文件时，浏览器直接不执行（integrity 不匹配）。
-     KaTeX 起不来只会退化成「公式显示为源码」，不会白屏。
-     katex.min.js / katex.min.css 的 sha384 由 jsdelivr 与 unpkg 两份同版本文件比对一致后取。 -->
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css"
-      integrity="sha384-nB0miv6/jRmo5UMMR1wu3Gz6NLsoTkbqJghGIsx//Rlm+ZU03BU6SQNC66uf4l5+" crossorigin="anonymous">
-<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"
-        integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous"></script>
+<!-- KaTeX 走本站：以前引 cdn.jsdelivr.net，国内首屏经常要等 1-3 秒（慢的时候直接卡住），
+     公式没渲染出来前还能看到原始 $...$ 源码。现在文件在 static/vendor/katex/（0.16.11 dist：
+     katex.min.css / katex.min.js / fonts/*.woff2），同源加载，CSP 的 'self' 本来就放行，
+     所以不再需要 integrity / crossorigin。版本号写在查询串里当缓存键，升级就换目录。 -->
+<link rel="stylesheet" href="/static/vendor/katex/katex.min.css?v=0.16.11">
+<script defer src="/static/vendor/katex/katex.min.js?v=0.16.11"></script>
 {% block head %}{% endblock %}
 </head>
 <body class="{% block bodyclass %}{% endblock %}">

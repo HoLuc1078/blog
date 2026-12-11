@@ -6,3 +6,17 @@ blog.db
 .secret_key
 On_server/
 uploads/
+target/
+.docker-build/
+*.log
+_*.html
+_*.py
+_*.db
+_*.txt
+_*.md
+blog-rust.tgz
+server_blog.db
+recovered.*
+luogu-saver/
+yingaobichibang/
+_sync_tmp/

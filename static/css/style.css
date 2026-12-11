@@ -57,6 +57,10 @@
   --mono: Consolas, "JetBrains Mono", "Cascadia Code", Menlo, monospace;
 }
 html, body { margin: 0; padding: 0; }
+/* 锚点跳转（#h-标题 / #comments）留出顶栏高度：
+   顶栏是 position:sticky，默认会把目标标题压到它底下看不见。
+   scroll-padding-top 只算一次，别再加 scroll-margin-top，两者会相加。 */
+html { scroll-padding-top: calc(var(--topbar-h) + 14px); }
 body {
   font-family: var(--font);
   color: var(--text);
@@ -671,6 +675,11 @@ form.inline-form { display: inline-block; margin: 0; }
 .md-body table { border-collapse: collapse; margin: 10px 0; font-size: 13.5px; width: 100%; display: block; overflow-x: auto; }
 .md-body th, .md-body td { border: 1px solid var(--border-soft); padding: 6px 12px; text-align: left; }
 .md-body th { background: #fdeef6; font-weight: 700; color: #4d3b52; }
+/* GFM 表格对齐（|:--|:-:|--:|）：md.rs 的 span_attrs 给 th/td 加 class，
+   不能写 style —— 净化白名单只留 class / align / rowspan / colspan。 */
+.md-body th.md-ta-left,   .md-body td.md-ta-left   { text-align: left; }
+.md-body th.md-ta-center, .md-body td.md-ta-center { text-align: center; }
+.md-body th.md-ta-right,  .md-body td.md-ta-right  { text-align: right; }
 .md-mini { font-size: 13px; line-height: 1.7; }
 .md-mini p { margin: 4px 0; }
 /* KaTeX 公式 */
